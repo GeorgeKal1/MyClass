@@ -4,16 +4,108 @@ import { z } from "zod";
 /* Universities & Departments                                          */
 /* ------------------------------------------------------------------ */
 
-export type AuthKind = "cas" | "native";
+/**
+ * How a portal signs students in:
+ * - "cas": Apereo CAS (form #fm1, username/password/execution/_eventId)
+ * - "shib-saml": Shibboleth SP at /secure/ -> IdP SAML2 login (j_username/j_password, _eventId_proceed) -> SAML auto-post back
+ * - "shib-cas": eClass cas.php -> the CAS protocol of a Shibboleth IdP (/idp/profile/cas/login)
+ * - "keycloak": eClass keycloak.php -> Keycloak OIDC (#kc-form-login)
+ * - "native": eClass' own uname/pass form (eclass, LDAP, IMAP, POP3 and db accounts all use it)
+ * - "hmu-json": the Hellenic Mediterranean University's own JSON sign-in API (beta, behind a flag)
+ */
+export type AuthKind = "cas" | "shib-saml" | "shib-cas" | "keycloak" | "native" | "hmu-json";
+
+/**
+ * Connector maturity, which lets the UI warn students:
+ * - verified: tested end to end with a real student account
+ * - beta: the sign-in route matches the live login pages (registry probe), no real sign-in yet
+ * - untested: assumed from the Open eClass defaults
+ * - unreachable: the portal refused connections from outside; not offered
+ */
+export type ConnectorStatus = "verified" | "beta" | "untested" | "unreachable";
+
+/** One Open eClass installation of a university. */
+export interface PortalSpec {
+  id: string;
+  /** Base URL, no trailing slash. May include a path (AUA: https://oeclass.aua.gr/eclass). */
+  baseUrl: string;
+  label: string;
+  auth: AuthKind;
+  /** Where the SSO sign-in starts when neither the login page nor midentity.php names it. */
+  ssoStartUrl?: string;
+  /** The Open eClass mobile API (mlogin/mtoken/mcourses) is switched on. */
+  mobileApi: boolean;
+  /** Open eClass release seen on the portal ("4.4.3"). */
+  version: string;
+  status: ConnectorStatus;
+}
 
 export interface University {
   id: string;
   name: string; // Greek name
   nameEn: string;
-  eclassUrl: string; // base URL, no trailing slash
+  /** Short names used in search and labels ("ΕΚΠΑ", "UoA"). */
+  shortName?: string;
+  shortNameEn?: string;
+  /** Base URL of the primary portal, no trailing slash. */
+  eclassUrl: string;
+  /** Sign-in route of the primary portal. */
   auth: AuthKind;
-  /** Connector maturity – lets the UI warn users. */
-  status: "verified" | "beta" | "untested";
+  status: ConnectorStatus;
+  /** Every Open eClass portal of the university; the first one is the primary. */
+  portals: PortalSpec[];
+  /** Which account to sign in with ("ιδρυματικός λογαριασμός", "UpnetID", …). */
+  signInHint?: { el: string; en: string };
+  /** Set when myClass cannot sign in to this university (shown in the picker instead of a sign-in). */
+  unsupportedReason?: { el: string; en: string };
+}
+
+/** What the login picker needs about one university (GET /api/universities). */
+export interface UniversitySummary {
+  id: string;
+  name: string;
+  nameEn: string;
+  shortName?: string;
+  shortNameEn?: string;
+  status: ConnectorStatus;
+  signInHint?: { el: string; en: string };
+  unsupportedReason?: { el: string; en: string };
+  /** Portal hosts, for search ("eclass.uoa.gr"). */
+  hosts: string[];
+}
+
+/** A department picked from the live faculty tree of a university's portal (non-UniPi universities). */
+export interface FacultyChoice {
+  universityId: string;
+  portalId: string;
+  fc: number;
+  name: string;
+  /** Names of the folders above it, root first ("Σχολή Θετικών Επιστημών"). */
+  path?: string[];
+  /** myClass chose it from the username (the department's eClass code); the student can change it. */
+  detected?: boolean;
+}
+
+/** One folder of an Open eClass faculty tree (`listfaculties.php` / `courses.php?fc=N`). */
+export interface FacultyNode {
+  fc: number;
+  name: string;
+  /** The folder's eClass code ("TOUREM"), where the catalog shows it. */
+  code?: string;
+}
+
+export interface FacultyTree {
+  portalId: string;
+  /** The folder shown; undefined = the root list. */
+  fc?: number;
+  /** Name of the folder shown. */
+  name?: string;
+  /** Folders above `fc`, root first. */
+  path: FacultyNode[];
+  /** Sub-folders of `fc`. */
+  nodes: FacultyNode[];
+  /** Courses directly in `fc` (a department usually has some, a school none). */
+  courseCount: number;
 }
 
 export interface DepartmentInfo {
@@ -42,7 +134,10 @@ export interface Course {
   semesterFolder?: string;
   departmentId?: string;
   departmentName?: string;
-  /** Source eClass portal host (e.g. "thales.cs.unipi.gr" or "eclass.unipi.gr"). */
+  /**
+   * Source eClass portal: its host (e.g. "thales.cs.unipi.gr" or "eclass.unipi.gr"), plus the base
+   * path for portals that live under one ("oeclass.aua.gr/eclass").
+   */
   portal?: string;
   url?: string;
   enrolled?: boolean;
@@ -103,6 +198,8 @@ export interface Assignment {
   submissionKnown?: boolean;
   grade?: string;
   url?: string;
+  /** Set when the assignment takes no submissions yet: when it opens (ISO). */
+  opensAt?: string;
 }
 
 /** A tool/module enabled in a course on eClass (documents, assignments, forum, quizzes, …). */
@@ -349,8 +446,13 @@ export interface UserSettings {
     /** Optional Gemini model override; empty = the server picks the best available Flash model. */
     model: string;
   };
-  /** University of Piraeus department whose catalog "All courses" shows (empty = detected from the username). */
+  /**
+   * Department whose catalog "All courses" shows. University of Piraeus: a department id (empty =
+   * detected from the username). Other universities: `${portalId}:${fc}`, set together with `faculty`.
+   */
   departmentId?: string;
+  /** Other universities: the department the student picked from their portal's faculty tree. */
+  faculty?: FacultyChoice;
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -368,8 +470,11 @@ export interface Me {
   id: string;
   universityId: string;
   universityName: string;
+  universityNameEn?: string;
   departmentId?: string;
   departmentName?: string;
+  /** No department chosen yet (universities without username-based detection): the app asks once. */
+  needsDepartment?: boolean;
   username: string;
   displayName: string;
   rememberCredentials: boolean;
@@ -431,6 +536,8 @@ export type ChatStreamEvent =
 /* ------------------------------------------------------------------ */
 
 export const LoginRequest = z.object({
+  /** Registry id of the university; older clients send none and mean the University of Piraeus. */
+  universityId: z.string().min(1).max(40).regex(/^[a-z0-9-]+$/).default("unipi"),
   username: z.string().min(1).max(200),
   password: z.string().min(1).max(500),
   remember: z.boolean().default(true),
@@ -474,7 +581,13 @@ export const SettingsPatch = z
       .max(400),
     downloads: z.object({ allCoursesMode: z.enum(["single-zip", "zip-per-course"]) }),
     ai: z.object({ mode: z.enum(["server", "apiKey"]), model: z.string().max(80).optional().default("") }),
-    departmentId: z.string().max(20),
+    departmentId: z.string().max(40),
+    faculty: z.object({
+      portalId: z.string().min(1).max(40),
+      fc: z.number().int().nonnegative(),
+      name: z.string().min(1).max(300),
+      path: z.array(z.string().max(300)).max(10).optional(),
+    }),
   })
   .partial();
 export type SettingsPatch = z.infer<typeof SettingsPatch>;

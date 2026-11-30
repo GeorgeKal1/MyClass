@@ -48,6 +48,8 @@ export interface RequestOptions {
   form?: Record<string, string | string[]>;
   /** multipart/form-data body (file uploads, e.g. assignment submissions). */
   multipart?: UndiciFormData;
+  /** JSON body (sent as application/json). */
+  json?: unknown;
   headers?: Record<string, string>;
   maxRedirects?: number;
   signal?: AbortSignal;
@@ -85,8 +87,12 @@ export class EclassHttp {
     let url = inputUrl;
     let method = opts.method ?? "GET";
     let body: string | UndiciFormData | undefined;
+    let contentType: string | undefined;
     if (opts.multipart) {
       body = opts.multipart;
+    } else if (opts.json !== undefined) {
+      body = JSON.stringify(opts.json);
+      contentType = "application/json";
     } else if (opts.form) {
       const p = new URLSearchParams();
       for (const [k, v] of Object.entries(opts.form)) {
@@ -111,7 +117,7 @@ export class EclassHttp {
         ...(opts.headers ?? {}),
       };
       if (cookie) headers.Cookie = cookie;
-      if (typeof body === "string") headers["Content-Type"] = "application/x-www-form-urlencoded";
+      if (typeof body === "string") headers["Content-Type"] = contentType ?? "application/x-www-form-urlencoded";
 
       const res = (await undiciFetch(url, {
         method,
@@ -142,6 +148,7 @@ export class EclassHttp {
         if (res.status !== 307 && res.status !== 308) {
           method = "GET";
           body = undefined;
+          contentType = undefined;
         }
         continue;
       }

@@ -14,7 +14,7 @@ export function rememberDeadlines(user: UserRecord, assignments: Assignment[], c
   // (from the calendar feed), so checking hand-ins never makes a deadline disappear
   const knownById = new Map((user.deadlines ?? []).map((d) => [d.id.toUpperCase(), d]));
   const loaded: KnownDeadline[] = assignments
-    .map((a) => (a.deadline ? a : { ...a, deadline: knownById.get(a.id.toUpperCase())?.deadline }))
+    .map((a) => (courseCode ? { ...a, deadline: knownById.get(a.id.toUpperCase())?.deadline ?? a.deadline } : a))
     .filter((a) => a.deadline && !Number.isNaN(new Date(a.deadline).getTime()))
     .map((a) => ({
       id: a.id,
@@ -25,6 +25,7 @@ export function rememberDeadlines(user: UserRecord, assignments: Assignment[], c
       submitted: a.submitted,
       // A course page (opened by the student) tells the state; the calendar feed does not
       submissionKnown: courseCode ? true : a.submissionKnown === true,
+      ...(a.opensAt ? { opensAt: a.opensAt } : {}),
     }));
   const now = Date.now();
   const loadedCourses = new Set(loaded.map((d) => d.courseCode));
@@ -50,9 +51,60 @@ export function rememberDeadlines(user: UserRecord, assignments: Assignment[], c
  */
 export function withKnownSubmission(user: UserRecord, list: Assignment[]): Assignment[] {
   const known = new Map((user.deadlines ?? []).map((d) => [d.id, d]));
+  const now = Date.now();
   return list.map((a) => {
     const seen = known.get(a.id);
-    return { ...a, submitted: Boolean(seen?.submitted), submissionKnown: seen?.submissionKnown === true || Boolean(seen?.submitted) };
+    const opensAt = seen?.opensAt && new Date(seen.opensAt).getTime() > now ? seen.opensAt : undefined;
+    return {
+      ...a,
+      submitted: Boolean(seen?.submitted),
+      submissionKnown: seen?.submissionKnown === true || Boolean(seen?.submitted),
+      ...(opensAt ? { opensAt } : {}),
+    };
+  });
+}
+
+/** True when the id ends in eClass' numeric assignment id ("TOUREM125:4812"). */
+export function hasAssignmentId(a: Pick<Assignment, "id">): boolean {
+  return /^\d+$/.test(a.id.split(":").pop() ?? "");
+}
+
+const foldTitle = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * A course page row without a link (an assignment that takes no submissions yet) carries no id,
+ * so it got a placeholder and could neither be opened nor matched with the calendar feed, which
+ * lists the same assignment under its real id (shown twice on Home). Give each such row the id of
+ * the feed entry of the same course and title, nearest deadline first, using each id once and never
+ * one a linked row already has.
+ */
+export function reconcileAssignmentIds(
+  rows: Assignment[],
+  feed: Array<Pick<Assignment, "id" | "courseCode" | "title" | "deadline"> & { url?: string }>,
+): Assignment[] {
+  const used = new Set(rows.filter(hasAssignmentId).map((a) => a.id.toUpperCase()));
+  return rows.map((a) => {
+    if (hasAssignmentId(a)) return a;
+    const due = a.deadline ? new Date(a.deadline).getTime() : Number.NaN;
+    const gap = (d?: string) => (d && Number.isFinite(due) ? Math.abs(new Date(d).getTime() - due) : Number.MAX_SAFE_INTEGER);
+    const best = feed
+      .filter(
+        (f) =>
+          f.courseCode.toUpperCase() === a.courseCode.toUpperCase() &&
+          hasAssignmentId(f) &&
+          !used.has(f.id.toUpperCase()) &&
+          foldTitle(f.title) === foldTitle(a.title),
+      )
+      .sort((x, y) => gap(x.deadline) - gap(y.deadline))[0];
+    if (!best) return a;
+    used.add(best.id.toUpperCase());
+    return { ...a, id: best.id, url: best.url ?? a.url };
   });
 }
 

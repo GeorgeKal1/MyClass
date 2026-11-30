@@ -14,10 +14,10 @@ import type {
 import crypto from "node:crypto";
 import { decrypt, randomId, sha256 } from "./crypto.js";
 import { withKnownSubmission } from "./deadlines.js";
-import { getConnectorForUser, userDepartmentId, type EclassConnector } from "./eclass/connector.js";
+import { getConnectorForUser, type EclassConnector } from "./eclass/connector.js";
 import { resolveCourse } from "./eclass/course-match.js";
+import { profileFor } from "./eclass/profiles/index.js";
 import { withOrigin } from "./eclass/request-origin.js";
-import { getCurrentAcademicYearBounds, UNIPI_DEPARTMENTS } from "./eclass/unipi-curriculum.js";
 import { prepareDocumentForAi } from "./doctext.js";
 import { env } from "./env.js";
 import { rankGeminiModels } from "./gemini-models.js";
@@ -39,8 +39,8 @@ const TOOLS = [
   {
     type: "function",
     name: "search_catalog",
-    description:
-      "Lists or searches the course catalog of a University of Piraeus department (all semesters) with course code, title, professor, semester and enrollment status. Defaults to the student's own department.",
+    // Filled in per student from the university's profile (functionDeclarationsFor)
+    description: "",
     parameters: {
       type: "object",
       properties: {
@@ -54,7 +54,7 @@ const TOOLS = [
         },
         departmentId: {
           type: "string",
-          description: `Optional department id, one of: ${UNIPI_DEPARTMENTS.map((d) => `${d.id} (${d.nameEn})`).join(", ")}. Defaults to the student's department.`,
+          description: "",
         },
       },
     },
@@ -765,10 +765,23 @@ function aiUnavailableText(lang: "el" | "en", reason: GeminiFailure, detail?: st
   return reason === "error" && detail ? `${base} (${detail})` : base;
 }
 
-/** Function declarations in the shape generateContent expects (no empty `properties`). */
-const FUNCTION_DECLARATIONS = TOOLS.map(({ name, description, parameters }) =>
-  Object.keys(parameters.properties).length ? { name, description, parameters } : { name, description },
-);
+/**
+ * Function declarations in the shape generateContent expects (no empty `properties`). The catalog
+ * tool names the student's university and its department ids (from the university's profile).
+ */
+function functionDeclarationsFor(user: UserRecord) {
+  const text = profileFor(user.universityId).assistant(user);
+  return TOOLS.map((tool) => {
+    let description = tool.description;
+    let parameters: { type: string; properties: Record<string, unknown>; required?: string[] } = tool.parameters;
+    if (tool.name === "search_catalog") {
+      description = text.catalogTool;
+      const props = parameters.properties as Record<string, { type: string; description: string }>;
+      parameters = { ...parameters, properties: { ...props, departmentId: { ...props.departmentId, description: text.catalogDepartmentId } } };
+    }
+    return Object.keys(parameters.properties).length ? { name: tool.name, description, parameters } : { name: tool.name, description };
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -1326,8 +1339,10 @@ async function streamToBuffer(stream: AsyncIterable<Uint8Array> | NodeJS.Readabl
 /* ------------------------------------------------------------------ */
 
 async function buildSystemInstruction(user: UserRecord): Promise<string> {
-  const acadYear = getCurrentAcademicYearBounds();
-  const dept = UNIPI_DEPARTMENTS.find((d) => d.id === userDepartmentId(user));
+  const profile = profileFor(user.universityId);
+  const acadYear = profile.academicYearBounds();
+  // The university's own lines: which university, department and eClass portals
+  const uniText = profile.assistant(user);
   const now = formatAthens(new Date(), "en");
 
   let courseLines = "(could not load the course list – call list_courses)";
@@ -1351,12 +1366,12 @@ async function buildSystemInstruction(user: UserRecord): Promise<string> {
   }
 
   return [
-    "You are myClass, the study assistant inside an app that brings a University of Piraeus (Πανεπιστήμιο Πειραιώς) student's Open eClass into one place.",
+    uniText.intro,
     "",
     "CONTEXT",
     `- Now: ${now} (Europe/Athens). Academic year ${acadYear.label}.`,
-    `- Student: ${user.displayName} (username ${user.username})${dept ? `, ${dept.nameEn} / ${dept.name} (department id ${dept.id})` : ""}.`,
-    "- eClass portals: eclass.unipi.gr (all departments), thales.cs.unipi.gr (Informatics), aristarchus.ds.unipi.gr (Digital Systems undergraduate) and lefkippos.ds.unipi.gr (Digital Systems MSc).",
+    `- Student: ${user.displayName} (username ${user.username})${uniText.departmentSuffix}.`,
+    uniText.portalsLine,
     "- Enrolled courses (code — title — professor — semester):",
     courseLines,
     "- The app has: Home (calendar with all deadlines), Courses (documents with an 'AI summary' button, announcements, assignments with file upload/submission, every other eClass tool), Messages, Assistant (you), Settings.",
@@ -1440,7 +1455,7 @@ async function runAssistantTurnNow(
         {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+          tools: [{ functionDeclarations: functionDeclarationsFor(user) }],
           toolConfig: { functionCallingConfig: { mode: lastRound ? "NONE" : "AUTO" } },
           generationConfig: { temperature: 0.4 },
         },

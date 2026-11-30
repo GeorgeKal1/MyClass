@@ -235,4 +235,18 @@ describe("parseAssignmentsHtml: date wrapped in a div", () => {
     expect(a.submitted).toBe(true);
     expect(a.deadline).toBe(new Date(2026, 10, 26, 23, 59).toISOString());
   });
+
+  it("gives no deadline (never 'now') when the cell has numbers but no date", () => {
+    const html = `
+      <table id="assignment_table"><tbody>
+        <tr>
+          <td><a href="/modules/work/index.php?course=TMC106&amp;id=9">Εργασία 1</a></td>
+          <td>απομένουν 2 ημέρες</td>
+          <td></td>
+          <td>-</td>
+        </tr>
+      </tbody></table>`;
+    const [a] = parseAssignmentsHtml(html, "https://thales.cs.unipi.gr/modules/work/index.php", "TMC106");
+    expect(a.deadline).toBeUndefined();
+  });
 });

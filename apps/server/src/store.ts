@@ -71,6 +71,8 @@ export interface KnownDeadline {
   submitted: boolean;
   /** The hand-in state was seen on the course page or set by an upload (the calendar feed has none). */
   submissionKnown?: boolean;
+  /** The course page said it takes no submissions until then (ISO). */
+  opensAt?: string;
 }
 
 export interface UserRecord {

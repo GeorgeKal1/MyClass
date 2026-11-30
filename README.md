@@ -5,16 +5,16 @@
 <h1 align="center">myClass</h1>
 
 <p align="center">
-  A web and mobile app (PWA) for the <b>University of Piraeus</b> Open eClass. Sign in with your UniPi account (CAS), with an assistant built on <b>Google Gemini</b>
+  A web and mobile app (PWA) for the <b>Open eClass</b> of Greek universities. Sign in with your university account, with an assistant built on <b>Google Gemini</b>
 </p>
 
-> **A personal project.** myClass is built by one student in their own time. It is not made, run or endorsed by the University of Piraeus or the Open eClass team, and it uses only what a signed-in student can already see on eClass.
+> **Unofficial.** myClass is a personal project, built by one student in their own time. It is not made, run or endorsed by any university or by GUnet (the Open eClass team), and it uses only what a signed-in student can already see on eClass.
 
 ---
 
 ## Overview
 
-**myClass** connects to the **University of Piraeus** Open eClass portals — `eclass.unipi.gr` (every department) and `thales.cs.unipi.gr` (Informatics) — using each student's institutional **CAS (SSO)** credentials.
+**myClass** connects to the Open eClass portals of Greek universities with each student's own account, through whatever their university uses to sign in: Apereo CAS, Shibboleth (SAML or CAS on the IdP), Keycloak, or eClass' own form. **20 universities** can sign in (see the table below); where a university has several portals (the University of Piraeus has four), they are read together and shown as one.
 
 It puts course files, announcements, deadlines, messages, `.zip` downloads, push notifications and an assistant that can act on eClass into one interface, built with **React + TypeScript + Tailwind CSS** and **Hono (Node.js)**.
 
@@ -22,9 +22,23 @@ It puts course files, announcements, deadlines, messages, `.zip` downloads, push
 
 ## Features
 
-### 1. Every University of Piraeus department (CAS SSO)
-- **Sign in with your UniPi account**: Sign in with your UniPi username; your department is guessed from it (e.g. `p24xxx` → *Informatics*, `e24xxx` → *Digital Systems*) and can be changed in Settings or in Courses → All. All 11 departments' catalogs are supported.
-- **Both portals**: Signs in to and merges courses across departmental and central Open eClass portals (`thales.cs.unipi.gr` + `eclass.unipi.gr`).
+### 1. Greek universities on Open eClass
+- **Pick your university, sign in with your own account**: The login screen lists every university myClass can reach (search in Greek or English, accents ignored). Each one shows which account to use ("ιδρυματικός λογαριασμός", "UpnetID", …), and the choice is remembered on the device. So far only the University of Piraeus is confirmed with real student accounts; the other sign-ins are built against each university's public login pages.
+- **University of Piraeus**: your department is guessed from your username (e.g. `p24xxx` → *Informatics*, `e24xxx` → *Digital Systems*) and can be changed in Settings or in Courses → All. All 11 departments' catalogs, curated semesters and study guides are supported, across all four portals.
+- **Other universities**: where the username does not say the department, the sign-in page asks for it once, from your eClass' own faculty list; the catalog, enrolment and semesters follow from it. It can be changed later in Settings or in Courses → All, the same way.
+- **Open eClass 3.x and 4.x**: portals on 3.16 (Ionian University, ASPETE, UTH) get their own page parsers (beta).
+- **Never stuck at a screen it must not pass**: a CAPTCHA, a one-time code or a consent page at your university stops the sign-in with a clear message. myClass never answers them for you.
+
+| Sign-in route | Universities |
+| --- | --- |
+| Apereo CAS | UniPi, UoA, AUEB, Panteion, UoM, UoI, UoP, UOWM, ASFA, Ionian |
+| Shibboleth SAML | UPatras |
+| CAS on a Shibboleth IdP | DUTH, TUC |
+| Keycloak | HUA, ASPETE (CAS served by Keycloak) |
+| eClass' own form | UNIWA, Aegean, AUA, UTH, University of Crete (School of Education) |
+| HMU's JSON sign-in | HMU (off by default: can demand a CAPTCHA or a second factor; `MYCLASS_HMU_BETA=1` to try it) |
+
+AUTH and NTUA refused connections from outside when last checked and are not offered.
 
 ### 2. Your courses and the full curriculum
 - **Your courses first**: Opens on the courses you are subscribed to, with one-click access to the full undergraduate curriculum (`Α' Εξάμηνο` – `Η' Εξάμηνο`) at the bottom of the page.
@@ -67,7 +81,7 @@ It puts course files, announcements, deadlines, messages, `.zip` downloads, push
 
 ## Security and privacy
 
-- **AES-256-GCM encryption at rest**: When *"Remember me"* is enabled for background notifications, CAS credentials, serialized Open eClass cookie jars, and user-supplied Gemini API keys are encrypted using **AES-256-GCM** with random 96-bit IVs and 128-bit authentication tags (`apps/server/src/crypto.ts`).
+- **AES-256-GCM encryption at rest**: When *"Remember me"* is enabled for background notifications, university credentials, serialized Open eClass cookie jars, and user-supplied Gemini API keys are encrypted using **AES-256-GCM** with random 96-bit IVs and 128-bit authentication tags (`apps/server/src/crypto.ts`).
 - **HttpOnly session cookies**: Browser sessions use random 192-bit session IDs stored in `HttpOnly`, `SameSite=Lax` cookies.
 - **Rate limiting and security headers**: Login rate limiting and strict API response headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`).
 - **Delete your data**: Users can permanently delete all local session data, encrypted credentials, and settings at any time from **Settings → Delete my data**.
@@ -83,11 +97,14 @@ myClass/
 │   ├── server/                 # Hono + TypeScript backend API (port 8787)
 │   │   └── src/
 │   │       ├── eclass/
-│   │       │   ├── connector.ts          # Live Open eClass & CAS SSO client
+│   │       │   ├── connector.ts          # Live Open eClass client (courses, files, catalog, stats)
 │   │       │   ├── course-match.ts       # Finds the course a typed name or code means
-│   │       │   ├── parsers.ts            # HTML/AJAX/RSS/CSRF parsers for Open eClass
+│   │       │   ├── sso.ts                # Sign-in: CAS, Shibboleth, Keycloak, native, HMU (beta)
+│   │       │   ├── parsers.ts            # HTML/AJAX/RSS/CSRF parsers for Open eClass 4.x
+│   │       │   ├── parsers-3x.ts         # The same for Open eClass 3.x, picked by release
+│   │       │   ├── profiles/             # Per-university behaviour (UniPi's own, generic for the rest)
 │   │       │   ├── unipi-curriculum.ts   # Semester mapping (Α'–Η') & academic-year filters
-│   │       │   └── universities.ts       # University of Piraeus portal
+│   │       │   └── universities.ts       # Registry of universities and their portals
 │   │       ├── ai.ts                     # Gemini AI assistant & tool calling
 │   │       ├── crypto.ts                 # AES-256-GCM encryption utilities
 │   │       ├── poller.ts                 # Background notification poller & Web Push (VAPID)
@@ -107,6 +124,7 @@ myClass/
 │           ├── api.ts                    # Typed API client & Web Push registration
 │           ├── i18n.ts                   # Greek (el) & English (en) dictionary
 │           ├── motion.tsx                # Drifting icons, nav icon moves, the assistant's face
+│           ├── university.tsx            # Sign-in page: university picker and department step
 │           └── index.css                 # Light/dark theme tokens & animations
 └── packages/
     └── shared/                 # Shared TypeScript types & Zod schemas (@myclass/shared)
@@ -159,7 +177,13 @@ npm test
 npm run build
 ```
 
-### 5. Deploying to production
+### 5. Check the university registry
+```bash
+npm run probe:universities
+```
+For every portal in `apps/server/src/eclass/universities.ts` it reads only public pages (`midentity.php`, `login_form.php` and the first SSO hop), never signs in and never opens a course page. It prints each portal's Open eClass release, sign-in route, mobile-API state, TLS result and SSO host, whether the sign-in form matches myClass' adapter, and any drift from the registry. Run it before releases.
+
+### 6. Deploying to production
 `npm run build` builds the web app; `npm start` then serves both the API and the built web app from one Node process on `PORT`.
 
 Set these environment variables on the host (the server prints a warning at startup for each one that is missing when `NODE_ENV=production`):
@@ -187,4 +211,4 @@ Set these environment variables on the host (the server prints a warning at star
 
 ## License
 
-MIT. This is a personal, non-commercial project with no official connection to the University of Piraeus.
+MIT. This is an unofficial, personal, non-commercial project. It is not made or endorsed by any university or by GUnet.

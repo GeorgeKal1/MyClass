@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { PORTAL_BASE_URL } from "./unipi-curriculum.js";
+import { portalForUrl, registryHostnames } from "./universities.js";
 
 /**
  * Why myClass is talking to eClass right now. eClass cannot tell these apart (every request
@@ -133,10 +133,24 @@ export const HIT_FREE_ENDPOINTS: ReadonlyArray<readonly [name: string, path: Reg
   ["my usage statistics", /^\/modules\/usage\/(?:index|results)\.php$/],
 ];
 
-const PORTAL_HOSTS = new Set(Object.values(PORTAL_BASE_URL).map((b) => new URL(b).hostname));
+const PORTAL_HOSTS = registryHostnames();
 
 /**
- * Whether `url` is (or may be) an Open eClass page: a known portal (the UniPi ones, any
+ * The path inside the portal: a registry portal that lives under a base path (AUA's
+ * oeclass.aua.gr/eclass) has it taken off, so its pages match the same endpoints as everyone
+ * else's. Any other prefixed path stays as it is and matches nothing (fail closed).
+ */
+function portalLocalPath(url: string, path: string): string {
+  const hit = portalForUrl(url);
+  if (!hit) return path;
+  const prefix = new URL(hit.portal.baseUrl).pathname.replace(/\/+$/, "").toLowerCase();
+  if (!prefix) return path;
+  if (path.toLowerCase() === prefix) return "/";
+  return path.toLowerCase().startsWith(`${prefix}/`) ? path.slice(prefix.length) : path;
+}
+
+/**
+ * Whether `url` is (or may be) an Open eClass page: a known portal (every registry portal, any
  * `eclass.*` host) or an eClass-shaped path on any host. SSO servers (sso.unipi.gr, IdPs) are not:
  * eClass cannot log a visit for a request it never sees.
  */
@@ -163,7 +177,7 @@ export function eclassRequestPolicy(url: string, origin: RequestOrigin): EclassR
     return { allow: false, counted: null, reason: "not an absolute address" };
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return { allow: false, counted: null, reason: "not http(s)" };
-  const path = normalizedPath(u);
+  const path = portalLocalPath(url, normalizedPath(u));
   if (!isEclassAddress(u.hostname, path)) return { allow: true, counted: null };
   if (courseParam(u.searchParams) !== undefined) {
     return { allow: false, counted: null, reason: "carries a course, so eClass may count it" };

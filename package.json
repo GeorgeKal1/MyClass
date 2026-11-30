@@ -1,8 +1,8 @@
 {
   "name": "myclass",
   "private": true,
-  "version": "4.3.2",
-  "description": "myClass – a personal assistant for Open eClass (Greek universities)",
+  "version": "5.0.0",
+  "description": "myClass – an unofficial assistant for the Open eClass of Greek universities",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -15,7 +15,8 @@
     "build": "npm run build -w @myclass/web && npm run build -w @myclass/server",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "probe": "npm run probe -w @myclass/server"
+    "probe": "npm run probe -w @myclass/server",
+    "probe:universities": "npm run probe:universities -w @myclass/server"
   },
   "dependencies": {
     "concurrently": "^9.1.0",

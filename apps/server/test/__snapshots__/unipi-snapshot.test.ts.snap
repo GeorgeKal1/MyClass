@@ -1,0 +1,721 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`UniPi output is frozen > catalog semesters (Informatics, Digital Systems, Business Administration) 1`] = `
+[
+  "TMA555 | ΑΓΓΛΙΚΑ ΓΙΑ ΠΛΗΡΟΦΟΡΙΚΗ | TMA555 | 1 Α' Εξάμηνο Α_εξάμηνο | eclass.unipi.gr | cs-ug | 8 | ",
+  "TMA117 | ΑΝΑΛΥΣΗ Ι | TMA117 | 1 Α' Εξάμηνο Α_εξάμηνο | thales.cs.unipi.gr | cs-ug | 1 | ",
+  "TMA999 | ΝΕΟ ΜΑΘΗΜΑ ΙΙ | TMA999 | 1 Α' Εξάμηνο Α_εξάμηνο | thales.cs.unipi.gr | cs-ug | 2 | ",
+  "ODE180 | ΑΡΧΕΣ ΔΙΟΙΚΗΣΗΣ ΕΠΙΧΕΙΡΗΣΕΩΝ - ΜΑΝΑΤΖΜΕΝΤ (ΤΜ. ΠΛΗΡΟΦΟΡΙΚΗΣ) | ODE180 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | cs-ug | 434 | ",
+  "TMB103 | ΛΕΙΤΟΥΡΓΙΚΑ ΣΥΣΤΗΜΑΤΑ | TMB103 | 3 Γ' Εξάμηνο Γ_εξάμηνο | thales.cs.unipi.gr | cs-ug | 3 | ",
+  "TMB777 | ΚΑΤΙ ΕΑΡΙΝΟ | TMB777 | 4 Δ' Εξάμηνο Δ_Εξάμηνο | thales.cs.unipi.gr | cs-ug | 4 | ",
+  "TMC106 | ΚΡΥΠΤΟΓΡΑΦΙΑ | TMC106 | 5 Ε' Εξάμηνο Ε_Εξάμηνο | thales.cs.unipi.gr | cs-ug | 5 | ",
+  "TMD101 | ΕΠΙΛΟΓΗΣ (8ο εξάμηνο) | TMD101 | 8 Η' Εξάμηνο Η_Εξάμηνο | thales.cs.unipi.gr | cs-ug | 6 | ",
+  "TMK100 | ΠΤΥΧΙΑΚΕΣ ΕΡΓΑΣΙΕΣ | TMK100 | 9 Πτυχιακές / Γενικά Πτυχιακές_Γενικά | thales.cs.unipi.gr | cs-ug | 7 | ",
+]
+`;
+
+exports[`UniPi output is frozen > catalog semesters (Informatics, Digital Systems, Business Administration) 2`] = `
+[
+  "DS-COURSES-SEM102 | Εισαγωγή στον Προγραμματισμό | DS-COURSES-SEM102 | 1 Α' Εξάμηνο Α_εξάμηνο | aristarchus.ds.unipi.gr | ds | 12 | ",
+  "DS-COURSES-SEM101 | Λογική και Λογικός Προγραμματισμός | ΨΣ-014 | 1 Α' Εξάμηνο Α_εξάμηνο | aristarchus.ds.unipi.gr | ds | 11 | ",
+  "DTDS101 | Ψηφιακός Μετασχηματισμός 3ο εξάμηνο | DTDS101 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | ds | 15 | ",
+  "DS-COURSES-SEM501 | Κβαντική Υπολογιστική | ΨΣ-412 | 5 Ε' Εξάμηνο Ε_Εξάμηνο | aristarchus.ds.unipi.gr | ds | 13 | ",
+]
+`;
+
+exports[`UniPi output is frozen > catalog semesters (Informatics, Digital Systems, Business Administration) 3`] = `
+[
+  "ODE101 | ΜΙΚΡΟΟΙΚΟΝΟΜΙΚΗ | ODE101 | 1 Α' Εξάμηνο Α_εξάμηνο | eclass.unipi.gr | ode | 21 | ",
+  "ODE205 | Μάρκετινγκ (Τμήμα Α-Λ) | ODE205 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | ode | 22 | ",
+  "PMS101 | Στρατηγική Διοίκηση | PMS101 | 11 Μεταπτυχιακά Μεταπτυχιακά | eclass.unipi.gr | ode | 25 | ",
+  "ODE999 | Εργαστήριο Καινοτομίας | ODE999 | -   | eclass.unipi.gr | ode | 23 | ",
+]
+`;
+
+exports[`UniPi output is frozen > department of every kind of username and saved department 1`] = `
+{
+  "P21999@unipi.gr + -": "cs-ug",
+  "P21999@unipi.gr + cs-pg": "cs-pg",
+  "P21999@unipi.gr + cs-ug": "cs-ug",
+  "P21999@unipi.gr + ds": "ds",
+  "P21999@unipi.gr + ds-pg": "ds-pg",
+  "P21999@unipi.gr + nope": "cs-ug",
+  "P21999@unipi.gr + ode": "ode",
+  "P21999@unipi.gr + tou": "tou",
+  "admin + -": "cs-ug",
+  "admin + cs-pg": "cs-pg",
+  "admin + cs-ug": "cs-ug",
+  "admin + ds": "ds",
+  "admin + ds-pg": "ds-pg",
+  "admin + nope": "cs-ug",
+  "admin + ode": "ode",
+  "admin + tou": "tou",
+  "b22001 + -": "bdt",
+  "b22001 + cs-pg": "cs-pg",
+  "b22001 + cs-ug": "cs-ug",
+  "b22001 + ds": "ds",
+  "b22001 + ds-pg": "ds-pg",
+  "b22001 + nope": "bdt",
+  "b22001 + ode": "ode",
+  "b22001 + tou": "tou",
+  "d21001 + -": "des",
+  "d21001 + cs-pg": "cs-pg",
+  "d21001 + cs-ug": "cs-ug",
+  "d21001 + ds": "ds",
+  "d21001 + ds-pg": "ds-pg",
+  "d21001 + nope": "des",
+  "d21001 + ode": "ode",
+  "d21001 + tou": "tou",
+  "e24001 + -": "ds",
+  "e24001 + cs-pg": "cs-pg",
+  "e24001 + cs-ug": "cs-ug",
+  "e24001 + ds": "ds",
+  "e24001 + ds-pg": "ds-pg",
+  "e24001 + nope": "ds",
+  "e24001 + ode": "ode",
+  "e24001 + tou": "tou",
+  "m22001 + -": "ode",
+  "m22001 + cs-pg": "cs-pg",
+  "m22001 + cs-ug": "cs-ug",
+  "m22001 + ds": "ds",
+  "m22001 + ds-pg": "ds-pg",
+  "m22001 + nope": "ode",
+  "m22001 + ode": "ode",
+  "m22001 + tou": "tou",
+  "mp23001 + -": "cs-pg",
+  "mp23001 + cs-pg": "cs-pg",
+  "mp23001 + cs-ug": "cs-ug",
+  "mp23001 + ds": "ds",
+  "mp23001 + ds-pg": "ds-pg",
+  "mp23001 + nope": "cs-pg",
+  "mp23001 + ode": "ode",
+  "mp23001 + tou": "tou",
+  "msc24010 + -": "cs-pg",
+  "msc24010 + cs-pg": "cs-pg",
+  "msc24010 + cs-ug": "cs-ug",
+  "msc24010 + ds": "ds",
+  "msc24010 + ds-pg": "ds-pg",
+  "msc24010 + nope": "cs-pg",
+  "msc24010 + ode": "ode",
+  "msc24010 + tou": "tou",
+  "n23001 + -": "nas",
+  "n23001 + cs-pg": "cs-pg",
+  "n23001 + cs-ug": "cs-ug",
+  "n23001 + ds": "ds",
+  "n23001 + ds-pg": "ds-pg",
+  "n23001 + nope": "nas",
+  "n23001 + ode": "ode",
+  "n23001 + tou": "tou",
+  "o21001 + -": "econ",
+  "o21001 + cs-pg": "cs-pg",
+  "o21001 + cs-ug": "cs-ug",
+  "o21001 + ds": "ds",
+  "o21001 + ds-pg": "ds-pg",
+  "o21001 + nope": "econ",
+  "o21001 + ode": "ode",
+  "o21001 + tou": "tou",
+  "p24001 + -": "cs-ug",
+  "p24001 + cs-pg": "cs-pg",
+  "p24001 + cs-ug": "cs-ug",
+  "p24001 + ds": "ds",
+  "p24001 + ds-pg": "ds-pg",
+  "p24001 + nope": "cs-ug",
+  "p24001 + ode": "ode",
+  "p24001 + tou": "tou",
+  "pms1903 + -": "cs-pg",
+  "pms1903 + cs-pg": "cs-pg",
+  "pms1903 + cs-ug": "cs-ug",
+  "pms1903 + ds": "ds",
+  "pms1903 + ds-pg": "ds-pg",
+  "pms1903 + nope": "cs-pg",
+  "pms1903 + ode": "ode",
+  "pms1903 + tou": "tou",
+  "psp2201 + -": "cs-pg",
+  "psp2201 + cs-pg": "cs-pg",
+  "psp2201 + cs-ug": "cs-ug",
+  "psp2201 + ds": "ds",
+  "psp2201 + ds-pg": "ds-pg",
+  "psp2201 + nope": "cs-pg",
+  "psp2201 + ode": "ode",
+  "psp2201 + tou": "tou",
+  "s19001 + -": "stat",
+  "s19001 + cs-pg": "cs-pg",
+  "s19001 + cs-ug": "cs-ug",
+  "s19001 + ds": "ds",
+  "s19001 + ds-pg": "ds-pg",
+  "s19001 + nope": "stat",
+  "s19001 + ode": "ode",
+  "s19001 + tou": "tou",
+  "t24001 + -": "tou",
+  "t24001 + cs-pg": "cs-pg",
+  "t24001 + cs-ug": "cs-ug",
+  "t24001 + ds": "ds",
+  "t24001 + ds-pg": "ds-pg",
+  "t24001 + nope": "tou",
+  "t24001 + ode": "ode",
+  "t24001 + tou": "tou",
+  "x20001 + -": "fin",
+  "x20001 + cs-pg": "cs-pg",
+  "x20001 + cs-ug": "cs-ug",
+  "x20001 + ds": "ds",
+  "x20001 + ds-pg": "ds-pg",
+  "x20001 + nope": "fin",
+  "x20001 + ode": "ode",
+  "x20001 + tou": "tou",
+}
+`;
+
+exports[`UniPi output is frozen > enrolled courses and their semesters (Informatics, Digital Systems, Business Administration) 1`] = `
+[
+  "TMA999 | ΝΕΟ ΜΑΘΗΜΑ ΙΙ | TMA999 | 1 Α' Εξάμηνο Α_εξάμηνο | thales.cs.unipi.gr | ",
+  "ODE180 | ΑΡΧΕΣ ΔΙΟΙΚΗΣΗΣ ΕΠΙΧΕΙΡΗΣΕΩΝ - ΜΑΝΑΤΖΜΕΝΤ (ΤΜ. ΠΛΗΡΟΦΟΡΙΚΗΣ) | ODE180 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | ",
+  "TMC106 | ΚΡΥΠΤΟΓΡΑΦΙΑ | TMC106 | 5 Ε' Εξάμηνο Ε_Εξάμηνο | thales.cs.unipi.gr | ",
+  "ODE101 | ΜΙΚΡΟΟΙΚΟΝΟΜΙΚΗ | ODE101 | -   | eclass.unipi.gr | ",
+]
+`;
+
+exports[`UniPi output is frozen > enrolled courses and their semesters (Informatics, Digital Systems, Business Administration) 2`] = `
+[
+  "DS-COURSES-SEM101 | Λογική και Λογικός Προγραμματισμός | ΨΣ-014 | 1 Α' Εξάμηνο Α_εξάμηνο | aristarchus.ds.unipi.gr | ",
+  "ODE180 | ΑΡΧΕΣ ΔΙΟΙΚΗΣΗΣ ΕΠΙΧΕΙΡΗΣΕΩΝ - ΜΑΝΑΤΖΜΕΝΤ (ΤΜ. ΠΛΗΡΟΦΟΡΙΚΗΣ) | ODE180 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | ",
+  "ODE101 | ΜΙΚΡΟΟΙΚΟΝΟΜΙΚΗ | ODE101 | -   | eclass.unipi.gr | ",
+]
+`;
+
+exports[`UniPi output is frozen > enrolled courses and their semesters (Informatics, Digital Systems, Business Administration) 3`] = `
+[
+  "ODE101 | ΜΙΚΡΟΟΙΚΟΝΟΜΙΚΗ | ODE101 | 1 Α' Εξάμηνο Α_εξάμηνο | eclass.unipi.gr | ",
+  "ODE180 | ΑΡΧΕΣ ΔΙΟΙΚΗΣΗΣ ΕΠΙΧΕΙΡΗΣΕΩΝ - ΜΑΝΑΤΖΜΕΝΤ (ΤΜ. ΠΛΗΡΟΦΟΡΙΚΗΣ) | ODE180 | 3 Γ' Εξάμηνο Γ_εξάμηνο | eclass.unipi.gr | ",
+]
+`;
+
+exports[`UniPi output is frozen > portals for every kind of username and saved department 1`] = `
+{
+  "P21999@unipi.gr + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "P21999@unipi.gr + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "admin + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "b22001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "d21001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + -": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + cs-pg": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + cs-ug": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + ds": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + ds-pg": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+    "https://lefkippos.ds.unipi.gr",
+  ],
+  "e24001 + nope": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + ode": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "e24001 + tou": [
+    "https://aristarchus.ds.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "m22001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "mp23001 + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "msc24010 + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "n23001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "o21001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "p24001 + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "pms1903 + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + -": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + cs-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + cs-ug": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + ds": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + ds-pg": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + nope": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + ode": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "psp2201 + tou": [
+    "https://thales.cs.unipi.gr",
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "s19001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "t24001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + -": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + cs-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + cs-ug": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + ds": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + ds-pg": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + nope": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + ode": [
+    "https://eclass.unipi.gr",
+  ],
+  "x20001 + tou": [
+    "https://eclass.unipi.gr",
+  ],
+}
+`;
+
+exports[`UniPi output is frozen > the department list 1`] = `
+[
+  {
+    "id": "cs-ug",
+    "name": "Τμήμα Πληροφορικής — Προπτυχιακό (Α' – Η' Εξάμηνο)",
+    "nameEn": "Department of Informatics — Undergraduate (Semesters 1–8)",
+    "portalLabel": "thales.cs.unipi.gr + eclass.unipi.gr",
+  },
+  {
+    "id": "cs-pg",
+    "name": "Τμήμα Πληροφορικής — Μεταπτυχιακά (ΠΜΣ)",
+    "nameEn": "Department of Informatics — Postgraduate (MSc)",
+    "portalLabel": "thales.cs.unipi.gr",
+  },
+  {
+    "id": "ds",
+    "name": "Τμήμα Ψηφιακών Συστημάτων — Προπτυχιακό",
+    "nameEn": "Department of Digital Systems — Undergraduate",
+    "portalLabel": "aristarchus.ds.unipi.gr + eclass.unipi.gr",
+  },
+  {
+    "id": "ds-pg",
+    "name": "Τμήμα Ψηφιακών Συστημάτων — Μεταπτυχιακά (ΠΜΣ)",
+    "nameEn": "Department of Digital Systems — Postgraduate (MSc)",
+    "portalLabel": "lefkippos.ds.unipi.gr",
+  },
+  {
+    "id": "ode",
+    "name": "Τμήμα Οργάνωσης και Διοίκησης Επιχειρήσεων",
+    "nameEn": "Department of Business Administration",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "econ",
+    "name": "Τμήμα Οικονομικής Επιστήμης",
+    "nameEn": "Department of Economics",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "fin",
+    "name": "Τμήμα Χρηματοοικονομικής και Τραπεζικής Διοικητικής",
+    "nameEn": "Department of Banking and Financial Management",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "stat",
+    "name": "Τμήμα Στατιστικής και Ασφαλιστικής Επιστήμης",
+    "nameEn": "Department of Statistics and Insurance Science",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "bdt",
+    "name": "Τμήμα Βιομηχανικής Διοίκησης και Τεχνολογίας",
+    "nameEn": "Department of Industrial Management and Technology",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "nas",
+    "name": "Τμήμα Ναυτιλιακών Σπουδών",
+    "nameEn": "Department of Maritime Studies",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "des",
+    "name": "Τμήμα Διεθνών και Ευρωπαϊκών Σπουδών",
+    "nameEn": "Department of International and European Studies",
+    "portalLabel": "eclass.unipi.gr",
+  },
+  {
+    "id": "tou",
+    "name": "Τμήμα Τουριστικών Σπουδών",
+    "nameEn": "Department of Tourism Studies",
+    "portalLabel": "eclass.unipi.gr",
+  },
+]
+`;

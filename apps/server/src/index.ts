@@ -23,6 +23,7 @@ import {
   TriageRequest,
   type ChatMessage,
   type DocumentSearchResponse,
+  type FacultyChoice,
   type Me,
   type MyStats,
 } from "@myclass/shared";
@@ -35,7 +36,15 @@ import {
   triageAnnouncements,
   checkServerGeminiKey,
 } from "./ai.js";
-import { buildDeadlinesIcs, markDeadlineSubmitted, rememberDeadlines, widgetData, withKnownSubmission } from "./deadlines.js";
+import {
+  buildDeadlinesIcs,
+  hasAssignmentId,
+  markDeadlineSubmitted,
+  reconcileAssignmentIds,
+  rememberDeadlines,
+  widgetData,
+  withKnownSubmission,
+} from "./deadlines.js";
 import { prepareDocumentForAi } from "./doctext.js";
 import { AiQuotaError, quotaFor } from "./quota.js";
 import { encrypt, randomId, sha256 } from "./crypto.js";
@@ -43,14 +52,16 @@ import {
   CoursePasswordError,
   forgetUserSession,
   getConnectorForUser,
+  invalidateUserCatalogCache,
   performEclassLogin,
   setTransientCredentials,
-  userDepartmentId,
 } from "./eclass/connector.js";
+import { profileFor } from "./eclass/profiles/index.js";
+import { SsoRefusedError } from "./eclass/sso.js";
 import { eclassRequestAudit } from "./eclass/request-audit.js";
 import { withOrigin } from "./eclass/request-origin.js";
-import { hasPastAcademicYearTag, SEMESTERS, UNIPI_DEPARTMENTS } from "./eclass/unipi-curriculum.js";
-import { UNIPI } from "./eclass/universities.js";
+import { hasPastAcademicYearTag, SEMESTERS } from "./eclass/unipi-curriculum.js";
+import { findUniversity, getUniversity, universitySummaries, unsupportedReason } from "./eclass/universities.js";
 import { env, publicUrl } from "./env.js";
 import {
   emitNotification,
@@ -124,14 +135,17 @@ const failedLoginMap = new Map<string, { count: number; resetAt: number }>();
 /* ------------------------------------------------------------------ */
 
 function toMe(u: UserRecord): Me {
-  const deptId = userDepartmentId(u);
-  const dept = UNIPI_DEPARTMENTS.find((d) => d.id === deptId);
+  const uni = getUniversity(u.universityId);
+  const profile = profileFor(uni);
+  const deptId = profile.userDepartmentId(u);
   return {
     id: u.id,
-    universityId: UNIPI.id,
-    universityName: UNIPI.name,
-    departmentId: dept?.id ?? deptId,
-    departmentName: dept?.name,
+    universityId: uni.id,
+    universityName: uni.name,
+    universityNameEn: uni.nameEn,
+    departmentId: deptId || undefined,
+    departmentName: deptId ? profile.departmentName(u, deptId) : undefined,
+    needsDepartment: profile.needsDepartment(u) || undefined,
     username: u.username,
     displayName: u.displayName || u.username,
     rememberCredentials: u.remember,
@@ -143,6 +157,40 @@ function toMe(u: UserRecord): Me {
     },
     calendarFeedUrl: u.calendarToken ? `${publicUrl}/api/calendar/${u.calendarToken}.ics` : undefined,
   };
+}
+
+/** Last department detection per user, so a university whose usernames name nothing is not asked again soon. */
+const departmentDetectedAt = new Map<string, number>();
+const DEPARTMENT_DETECT_RETRY_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Universities other than UniPi: when the student has no department yet and their username names
+ * one (Aegean "tourem…" -> the TOUREM folder), save it as theirs; they can change it any time.
+ * Waits at most `waitMs`; a slower answer is still saved for the next request.
+ */
+async function detectDepartmentOnce(u: UserRecord, waitMs = 6000): Promise<void> {
+  const profile = profileFor(u.universityId);
+  if (!profile.needsDepartment(u) || profile.departmentCodesForUsername(u.username).length === 0) return;
+  const last = departmentDetectedAt.get(u.id);
+  if (last && Date.now() - last < DEPARTMENT_DETECT_RETRY_MS) return;
+  departmentDetectedAt.set(u.id, Date.now());
+  const universityId = getUniversity(u.universityId).id;
+  const work = getConnectorForUser(u)
+    .detectFaculty()
+    .then((found) => {
+      const rec = users.get(u.id);
+      if (!found || !rec || !profileFor(rec.universityId).needsDepartment(rec)) return;
+      users.update(u.id, (r) => {
+        r.settings = {
+          ...r.settings,
+          faculty: { universityId, ...found, detected: true },
+          departmentId: `${found.portalId}:${found.fc}`,
+        };
+      });
+      invalidateUserCatalogCache(u.id);
+    })
+    .catch((err) => console.warn(`[department] ${(err as Error).message}`));
+  await Promise.race([work, new Promise((resolve) => setTimeout(resolve, waitMs))]);
 }
 
 function getAuthedUser(c: Context): UserRecord | null {
@@ -165,6 +213,8 @@ class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** Machine-readable reason the app can act on ("bad_credentials", "sso_consent", …). */
+    public code?: string,
   ) {
     super(message);
   }
@@ -210,7 +260,7 @@ for (const p of countedFetchPaths) app.use(p, requireCurrentClient);
 
 app.onError((err, c) => {
   if (err instanceof HttpError) {
-    return c.json({ error: err.message }, err.status as 400);
+    return c.json(err.code ? { error: err.message, code: err.code } : { error: err.message }, err.status as 400);
   }
   if (err instanceof CoursePasswordError) {
     // The app asks for the course's registration code and tries again
@@ -236,16 +286,23 @@ app.onError((err, c) => {
 // For uptime pingers: never touches the store, Supabase or eClass
 app.get("/api/health", (c) => c.json({ ok: true, time: new Date().toISOString() }));
 
+// The login picker: every university myClass can sign in to (public, no eClass request)
+app.get("/api/universities", (c) => c.json({ universities: universitySummaries() }));
+
 app.post("/api/auth/login", async (c) => {
   const body = LoginRequest.parse(await c.req.json());
-  const rateKey = body.username.trim().toLowerCase();
+  const uni = findUniversity(body.universityId);
+  if (!uni) throw new HttpError(400, "Unknown university", "unknown_university");
+  const unsupported = unsupportedReason(uni);
+  if (unsupported) throw new HttpError(400, unsupported.en, "university_unsupported");
+
+  // Per university: the same username at two universities is two different students
+  const rateKey = `${uni.id}:${body.username.trim().toLowerCase()}`;
   const now = Date.now();
   const attempt = failedLoginMap.get(rateKey);
   if (attempt && attempt.resetAt > now && attempt.count >= 10) {
     throw new HttpError(429, "Too many failed login attempts. Please wait 5 minutes and try again.");
   }
-
-  const uni = UNIPI;
 
   const userId = sha256(`${uni.id}:${body.username.trim().toLowerCase()}`).slice(0, 24);
   const existing = users.get(userId) ?? newUser(userId, uni.id, body.username.trim());
@@ -271,7 +328,9 @@ app.post("/api/auth/login", async (c) => {
     const count = prev && prev.resetAt > now ? prev.count + 1 : 1;
     failedLoginMap.set(rateKey, { count, resetAt: now + 5 * 60 * 1000 });
     console.error(`[login error]`, (err as Error).message || err);
-    throw new HttpError(401, (err as Error).message || "Authentication failed");
+    // SSO refusals (wrong password, consent, second factor, CAPTCHA) carry a code the app shows a hint for
+    const code = err instanceof SsoRefusedError ? err.code : undefined;
+    throw new HttpError(401, (err as Error).message || "Authentication failed", code);
   }
 
   users.upsert(existing);
@@ -291,7 +350,8 @@ app.post("/api/auth/login", async (c) => {
   // Prime initial notification state in the background
   void pollUserNow(existing);
 
-  return c.json({ me: toMe(existing) });
+  await detectDepartmentOnce(existing);
+  return c.json({ me: toMe(users.get(userId) ?? existing) });
 });
 
 app.post("/api/auth/logout", (c) => {
@@ -310,10 +370,11 @@ app.delete("/api/auth/account", (c) => {
   return c.json({ ok: true });
 });
 
-app.get("/api/me", (c) => {
+app.get("/api/me", async (c) => {
   const u = getAuthedUser(c);
   if (!u) return c.json({ me: null });
-  return c.json({ me: toMe(u) });
+  await detectDepartmentOnce(u);
+  return c.json({ me: toMe(users.get(u.id) ?? u) });
 });
 
 /* ------------------------------------------------------------------ */
@@ -322,20 +383,38 @@ app.get("/api/me", (c) => {
 
 app.patch("/api/settings", async (c) => {
   const u = requireUser(c);
-  const patch = SettingsPatch.parse(await c.req.json());
-  if (patch.departmentId && !UNIPI_DEPARTMENTS.some((d) => d.id === patch.departmentId)) {
+  const { faculty, ...patch } = SettingsPatch.parse(await c.req.json());
+  const uni = getUniversity(u.universityId);
+  const profile = profileFor(uni);
+  if (patch.departmentId && !profile.isDepartmentId(patch.departmentId)) {
     throw new HttpError(400, "Unknown department");
+  }
+  // Other universities: the department comes from the portal's faculty tree, as a whole choice
+  let facultyChoice: FacultyChoice | undefined;
+  if (faculty) {
+    if (uni.id === "unipi" || !uni.portals.some((p) => p.id === faculty.portalId)) {
+      throw new HttpError(400, "Unknown department");
+    }
+    facultyChoice = { universityId: uni.id, ...faculty };
+    patch.departmentId = `${faculty.portalId}:${faculty.fc}`;
+  } else if (patch.departmentId && uni.id !== "unipi" && patch.departmentId !== profile.userDepartmentId(u)) {
+    // The department menus of Courses and Settings send the id alone: its name comes from the portal
+    const found = await getConnectorForUser(u).facultyById(patch.departmentId);
+    if (!found) throw new HttpError(400, "Unknown department");
+    facultyChoice = { universityId: uni.id, ...found };
   }
   users.update(u.id, (rec) => {
     rec.settings = {
       ...rec.settings,
       ...patch,
+      ...(facultyChoice ? { faculty: facultyChoice } : {}),
       notify: { ...rec.settings.notify, ...(patch.notify ?? {}) },
       accessibility: { ...rec.settings.accessibility, ...(patch.accessibility ?? {}) },
       downloads: { ...rec.settings.downloads, ...(patch.downloads ?? {}) },
       ai: { ...rec.settings.ai, ...(patch.ai ?? {}) },
     };
   });
+  if (facultyChoice) invalidateUserCatalogCache(u.id);
   return c.json({ me: toMe(users.get(u.id)!) });
 });
 
@@ -412,10 +491,34 @@ app.get("/api/catalog", async (c) => {
   const department = c.req.query("department") || undefined;
   const connector = getConnectorForUser(u);
   const departments = await connector.listDepartments();
-  const activeDepartment =
-    department && UNIPI_DEPARTMENTS.some((d) => d.id === department) ? department : connector.defaultDepartmentId();
+  const profile = profileFor(u.universityId);
+  const activeDepartment = department && profile.isDepartmentId(department) ? department : connector.defaultDepartmentId();
   const catalog = await connector.listCatalog(q, activeDepartment);
   return c.json({ catalog, departments, activeDepartment });
+});
+
+/**
+ * The live faculty tree of one of the student's portals, for picking a department (universities
+ * other than UniPi). Reads only the public, hit-free catalog pages; cached per portal for 24 h.
+ */
+app.get("/api/faculties", async (c) => {
+  const u = requireUser(c);
+  const uni = getUniversity(u.universityId);
+  const portal = uni.portals.find((p) => p.id === (c.req.query("portal") || uni.portals[0].id));
+  if (!portal || portal.status === "unreachable") throw new HttpError(400, "Unknown portal");
+  const fcRaw = c.req.query("fc");
+  const fc = fcRaw !== undefined && fcRaw !== "" ? Number(fcRaw) : undefined;
+  if (fc !== undefined && !(Number.isInteger(fc) && fc >= 0)) throw new HttpError(400, "Invalid faculty");
+  const connector = getConnectorForUser(u);
+  const tree = await connector.facultyTree(portal.id, fc);
+  // The top level also offers the department the username names, as the first choice
+  const found = fc === undefined ? await connector.detectFaculty().catch(() => undefined) : undefined;
+  const suggested = found && found.portalId === portal.id ? found : undefined;
+  return c.json({
+    tree,
+    portals: uni.portals.filter((p) => p.status !== "unreachable").map((p) => ({ id: p.id, label: p.label })),
+    ...(suggested ? { suggested } : {}),
+  });
 });
 
 app.post("/api/courses/enroll", async (c) => {
@@ -425,7 +528,7 @@ app.post("/api/courses/enroll", async (c) => {
   const enrolled = await connector.enrollCourse(
     course,
     typeof password === "string" ? password.slice(0, 200) : undefined,
-    typeof department === "string" && department ? department.slice(0, 20) : undefined,
+    typeof department === "string" && department ? department.slice(0, 40) : undefined,
   );
   return c.json({ course: enrolled });
 });
@@ -487,10 +590,19 @@ app.get("/api/assignments", async (c) => {
   if (courseCode) {
     // The student opened this course's assignments: its own page (one visit, theirs) also says what was handed in
     const known = new Map((u.deadlines ?? []).map((d) => [d.id.toUpperCase(), d]));
-    // A date the course page did not show comes from what is already known (the calendar feed)
-    const assignments = (await asStudent(() => connector.getAssignments(courseCode))).map((a) =>
-      a.deadline ? a : { ...a, deadline: known.get(a.id.toUpperCase())?.deadline },
-    );
+    let rows = await asStudent(() => connector.getAssignments(courseCode));
+    // Rows without a link (not open for submissions yet) have no id on the page: take the calendar
+    // feed's, from what Home loaded or, failing that, from the feed itself (not a course visit)
+    if (!rows.every(hasAssignmentId)) {
+      rows = reconcileAssignmentIds(rows, u.deadlines ?? []);
+      if (!rows.every(hasAssignmentId)) rows = reconcileAssignmentIds(rows, await connector.getDeadlines().catch(() => []));
+    }
+    // The calendar feed's deadline (exact, in ms) wins over the date read off the course page;
+    // the course page only adds what was handed in
+    const assignments = rows.map((a) => ({
+      ...a,
+      deadline: known.get(a.id.toUpperCase())?.deadline ?? a.deadline,
+    }));
     rememberDeadlines(u, assignments, courseCode);
     // Read from the course's own page, so the hand-in state of each one is known (Home shows it as checked)
     return c.json({ assignments: assignments.map((a) => ({ ...a, submissionKnown: true })) });

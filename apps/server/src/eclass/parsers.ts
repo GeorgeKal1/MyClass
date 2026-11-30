@@ -173,7 +173,8 @@ export function parseAutoPostForm(html: string, pageUrl: string): CasFormSpec | 
  */
 export function parseCasLoginForm(html: string, pageUrl: string): CasFormSpec | null {
   const $ = cheerio.load(html);
-  const form = $("form#fm1, form[action*='login'], form:has(input[type='password'])").first();
+  // Apereo CAS (#fm1), Keycloak (#kc-form-login, absolute action), Shibboleth IdP and other password forms
+  const form = $("form#fm1, form#kc-form-login, form[action*='login'], form:has(input[type='password'])").first();
   if (!form.length) return null;
 
   const actionAttr = form.attr("action") || pageUrl;
@@ -195,24 +196,126 @@ export function parseCasLoginForm(html: string, pageUrl: string): CasFormSpec | 
       userField = name;
     }
   });
-  if (!("_eventId" in fields)) fields._eventId = "submit";
+  const hasEvent = () => Object.keys(fields).some((k) => k.startsWith("_eventId"));
+  // Shibboleth IdPs name the event after the button that is pressed (`_eventId_proceed`); a
+  // browser sends exactly that button's name and value. Apereo carries its event as a hidden field.
+  if (!hasEvent()) {
+    const buttons = form
+      .find("button[name]")
+      .filter((_, el) => ["", "submit"].includes(($(el).attr("type") || "").toLowerCase()))
+      .toArray();
+    const pressed = buttons.find((b) => $(b).attr("name") === "_eventId_proceed") ?? buttons[0];
+    if (pressed) fields[$(pressed).attr("name")!] = $(pressed).attr("value") ?? "";
+  }
+  // Apereo CAS needs `_eventId=submit`; a form that names no event at all gets it (Keycloak takes none)
+  if (!hasEvent() && form.attr("id") !== "kc-form-login") fields._eventId = "submit";
   return { actionUrl, fields, userField, passField };
+}
+
+/**
+ * The SSO start link on an eClass login page: the `.sso-btn` of 4.x (cas.php, keycloak.php or
+ * secure/), or the plain link of 3.x. When several are offered, the one for `auth` wins.
+ * Social sign-ins (`index.php?provider=`) are never picked.
+ */
+export function findLoginPageSsoLink(html: string, pageUrl: string, auth?: string): string | undefined {
+  const $ = cheerio.load(html);
+  const links: string[] = [];
+  $("a.sso-btn[href], a[href*='cas.php'], a[href*='keycloak.php'], a[href*='secure/']").each((_, a) => {
+    const href = $(a).attr("href") || "";
+    if (/[?&]provider=/.test(href) || /lostpass|register|newuser/i.test(href)) return;
+    const url = absUrl(pageUrl, href);
+    if (url && !links.includes(url)) links.push(url);
+  });
+  if (links.length === 0) return undefined;
+  const want =
+    auth === "keycloak" ? /keycloak\.php/i : auth === "shib-saml" ? /\/secure\/?(?:[?#]|$)/i : /cas\.php/i;
+  return links.find((l) => want.test(l)) ?? links[0];
+}
+
+/** The eClass native sign-in form (uname/pass) on `main/login_form.php` or the home page. */
+export function parseNativeLoginForm(html: string, pageUrl: string): CasFormSpec | null {
+  const $ = cheerio.load(html);
+  const form = $("form:has(input[name='uname']):has(input[name='pass'])").first();
+  if (!form.length) return null;
+  const fields: Record<string, string> = {};
+  form.find("input[type='hidden'][name]").each((_, el) => {
+    fields[$(el).attr("name")!] = $(el).attr("value") ?? "";
+  });
+  const submit = form.find("input[type='submit'][name], button[name='submit']").first();
+  fields[submit.attr("name") || "submit"] = submit.attr("value") ?? "";
+  return {
+    actionUrl: absUrl(pageUrl, form.attr("action") || pageUrl) ?? pageUrl,
+    fields,
+    userField: "uname",
+    passField: "pass",
+  };
+}
+
+/**
+ * What an SSO page says about the sign-in, when it is something myClass must stop at:
+ * - "bad_credentials": the IdP turned the username or password down
+ * - "sso_consent": a Shibboleth attribute-release / terms page (never answered for the student)
+ * - "sso_second_factor": a one-time code or other required action (Keycloak OTP, …)
+ * - "sso_captcha": a CAPTCHA
+ */
+export type SsoOutcome = "bad_credentials" | "sso_consent" | "sso_second_factor" | "sso_captcha";
+
+export function detectSsoOutcome(url: string, html: string): SsoOutcome | null {
+  if (/_shib_idp_consentOptions|_shib_idp_consentIds|_eventId_AttributeReleaseRejected|_eventId_TermsRejected/.test(html)) {
+    return "sso_consent";
+  }
+  if (/\/login-actions\/required-action/i.test(url)) return "sso_second_factor";
+  const $ = cheerio.load(html);
+  if ($("#otp, input[name='otp'], input[name='totp'], #kc-otp-login-form").length) return "sso_second_factor";
+  // A CAPTCHA widget on the page (a script include alone is not a demand)
+  if ($(".g-recaptcha, .h-captcha, [data-sitekey]").length) return "sso_captcha";
+  const errorText = $(
+    // Apereo CAS (#msg.errors, 6.x #loginErrorsPanel), Shibboleth IdP, Keycloak
+    "#msg.errors, #loginErrorsPanel, .output--failure, .form-error, #input-error, .kc-feedback-text, .alert-error",
+  )
+    .first()
+    .text()
+    .trim();
+  if (errorText) return "bad_credentials";
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
 /* Mobile API XML (`midentity.php`, `mcourses.php`, `mportfolio.php`)  */
 /* ------------------------------------------------------------------ */
 
-export function parseIdentityXml(xml: string, baseUrl: string): { casUrl?: string; version?: string } {
+export interface IdentityInfo {
+  /** Open eClass release (`<platform version>`). */
+  version?: string;
+  /** The first CAS sign-in URL (kept for older callers). */
+  casUrl?: string;
+  /** The first SSO sign-in URL of any kind (cas.php, secure/, keycloak.php, …). */
+  ssoUrl?: string;
+  /** Every `<auth>` entry; plain username/password logins carry no URL. */
+  authUrls: Array<{ title: string; url?: string }>;
+  /** The mobile API is switched off on this portal (it answers NOTENABLED). */
+  notEnabled: boolean;
+}
+
+export function parseIdentityXml(xml: string, baseUrl: string): IdentityInfo {
+  if (/^\s*NOTENABLED\s*$/.test(xml)) return { authUrls: [], notEnabled: true };
   const $ = cheerio.load(xml, { xmlMode: true });
   const version = $("platform").attr("version") ?? undefined;
-  const casAuth = $("auth")
-    .filter((_, el) => /cas/i.test($(el).attr("title") || "") || /cas\.php/i.test($(el).attr("url") || ""))
-    .first();
-  const rawUrl = casAuth.attr("url");
+  const authUrls = $("auth")
+    .map((_, el) => {
+      const raw = $(el).attr("url");
+      return { title: $(el).attr("title") || "", url: raw ? absUrl(baseUrl, raw) : undefined };
+    })
+    .get()
+    // Social sign-ins (index.php?provider=…) are not the university's SSO
+    .filter((a) => !a.url || !/[?&]provider=/.test(a.url));
+  const casAuth = authUrls.find((a) => /cas/i.test(a.title) || /cas\.php/i.test(a.url || ""));
   return {
     version,
-    casUrl: rawUrl ? absUrl(baseUrl, rawUrl) : undefined,
+    casUrl: casAuth?.url,
+    ssoUrl: authUrls.find((a) => a.url)?.url,
+    authUrls,
+    notEnabled: false,
   };
 }
 
@@ -550,7 +653,14 @@ export function parseAssignmentsHtml(
     if (!title) return;
 
     const href = titleLink.attr("href") || "";
-    const id = href.match(/[?&]id=(\d+)/)?.[1] || `${courseCode}-${out.length + 1}`;
+    // A row without a link is an assignment that takes no submissions yet ("έναρξη στις …"). Its id
+    // can still be in the row's e-portfolio button; failing that the id stays a placeholder, which
+    // the course route swaps for the calendar feed's id (see reconcileAssignmentIds)
+    const rowHtml = $(tr).html() ?? "";
+    const id =
+      href.match(/[?&]id=(\d+)/)?.[1] ||
+      (titleLink.length ? undefined : rowHtml.match(/[?&;]rid=(\d+)|modal_work_(\d+)/)?.slice(1).find(Boolean)) ||
+      `${courseCode}-${out.length + 1}`;
     const url = absUrl(pageUrl, href);
 
     const fullDeadlineCellText = tds.eq(1).text().replace(/\s+/g, " ").trim();
@@ -564,9 +674,10 @@ export function parseAssignmentsHtml(
       const m = fullDeadlineCellText.match(/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[\s,]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[πμ]\.?\s?μ\.?)?)?/i);
       if (m) deadlineRaw = m[0];
     }
+    // Only a real date counts: text like "2 ημέρες" would otherwise parse as "now" and the deadline would vanish
+    const greekMonth = Object.keys(GREEK_MONTHS).some((p) => deadlineRaw.toLowerCase().includes(p));
     const hasDeadline =
-      Boolean(deadlineRaw) &&
-      /\d/.test(deadlineRaw) &&
+      (/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(deadlineRaw) || (greekMonth && /\d{4}/.test(deadlineRaw))) &&
       !/χωρίς|no deadline|δεν υπάρχει|έχει λήξει/i.test(deadlineRaw);
 
     // Skip assignments that are marked expired without a valid date
@@ -575,6 +686,23 @@ export function parseAssignmentsHtml(
     const submitted = tds.eq(2).find(".fa-check, .fa-check-circle").length > 0;
     const gradeRaw = tds.eq(3).text().replace(/\s+/g, " ").trim();
     const grade = gradeRaw && gradeRaw !== "-" ? gradeRaw : undefined;
+
+    // "έναρξη στις: 5 Δεκεμβρίου 2026 …" under the deadline of an assignment not open yet
+    let opensAt: string | undefined;
+    if (!titleLink.length) {
+      tds
+        .eq(1)
+        .find("div, small")
+        .each((_, el) => {
+          const text = $(el).text().replace(/\s+/g, " ").trim();
+          const m = text.match(/(?:έναρξη|start)[^:]*:\s*(.+)$/i);
+          if (!m) return undefined;
+          const raw = m[1];
+          const month = Object.keys(GREEK_MONTHS).some((p) => raw.toLowerCase().includes(p));
+          if (/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(raw) || (month && /\d{4}/.test(raw))) opensAt = parseEclassDate(raw);
+          return false;
+        });
+    }
 
     out.push({
       id: `${courseCode}:${id}`,
@@ -585,6 +713,7 @@ export function parseAssignmentsHtml(
       submitted,
       grade,
       url,
+      ...(opensAt ? { opensAt } : {}),
     });
   });
 
@@ -650,6 +779,14 @@ export function parseCalendarDeadlines(
 export interface FacultyLink {
   fc: number;
   name: string;
+  /** The folder's eClass code, shown after its name ("(TOUREM)"); course codes start with it. */
+  code?: string;
+}
+
+/** "(TOUREM-PMS)" next to a folder link -> "TOUREM-PMS". */
+function facultyCodeNear(link: ReturnType<cheerio.CheerioAPI>): string | undefined {
+  const text = link.nextAll("span, small").first().text().replace(/\s+/g, " ").trim();
+  return text.match(/^\(([\p{L}\p{N}_.-]{1,40})\)$/u)?.[1];
 }
 
 export interface ParsedCatalogPage {
@@ -702,16 +839,34 @@ export function parseCatalogHtml(html: string): ParsedCatalogPage {
   });
 
   // Breadcrumb: `<li class="list-group-item-action"><a fc=53>Uni</a> » <a fc=57>School</a> » Current</li>`
-  const crumb = $("li.list-group-item-action, ol.breadcrumb, .breadcrumb")
+  let crumb = $("li.list-group-item-action, ol.breadcrumb, .breadcrumb")
     .filter((_, el) => $(el).find("a[href*='courses.php?fc=']").length > 0 && $(el).text().includes("»"))
     .first();
+  // 4.4: a heading labelled as the category trail, `<h2 aria-label="Διαδρομή πλοήγησης …"><a fc=116>Uni</a>
+  // » <span aria-current='Current'>Current</span></h2>`; a top folder has no links in it at all
+  let crumbCurrent: string | undefined;
+  if (!crumb.length) {
+    const TRAIL_LABEL = /πλοήγησ|navigation|breadcrumb/i;
+    // The heading (a top folder's has just its name); other labelled elements only with a trail in them
+    crumb = $("h1, h2, h3, h4")
+      .filter((_, el) => TRAIL_LABEL.test($(el).attr("aria-label") ?? ""))
+      .first();
+    if (!crumb.length) {
+      crumb = $("nav, div")
+        .filter((_, el) => TRAIL_LABEL.test($(el).attr("aria-label") ?? ""))
+        .filter((_, el) => $(el).find("a[href*='courses.php?fc=']").length > 0 && $(el).text().includes("»"))
+        .first();
+    }
+    const current = crumb.find("[aria-current]").first();
+    crumbCurrent = current.length ? current.text().replace(/\s+/g, " ").trim() || undefined : undefined;
+  }
   if (crumb.length) {
     crumb.find("a[href*='courses.php?fc=']").each((_, a) => {
       const fc = fcOf($(a).attr("href"));
       const name = $(a).text().replace(/\s+/g, " ").trim();
       if (fc !== undefined && name) ancestorFaculties.push({ fc, name });
     });
-    const tail = crumb.text().split("»").pop()?.replace(/\s+/g, " ").trim();
+    const tail = crumbCurrent ?? crumb.text().split("»").pop()?.replace(/\s+/g, " ").trim();
     if (tail && !ancestorFaculties.some((f) => f.name === tail)) currentFacultyName = tail;
   }
   const ancestorIds = new Set(ancestorFaculties.map((f) => f.fc));
@@ -724,10 +879,14 @@ export function parseCatalogHtml(html: string): ParsedCatalogPage {
       const fc = fcOf(facultyLink.attr("href"));
       const name = facultyLink.text().replace(/\s+/g, " ").trim();
       if (fc !== undefined && name && !ancestorIds.has(fc) && !childFaculties.some((f) => f.fc === fc)) {
-        childFaculties.push({ fc, name });
+        const code = facultyCodeNear(facultyLink);
+        childFaculties.push(code ? { fc, name, code } : { fc, name });
       }
       return;
     }
+    // 4.4 writes a folder without courses as its name in a span, not a link (hierarchy.class.php,
+    // `textIfEmpty`: "0 διαθέσιμα μαθήματα"): a folder, never a course
+    if (item.hasClass("category-element") || item.find(".fa-folder-tree").length > 0) return;
     const cb = item.find("input[name='selectCourse[]']");
     const change = item.find("input[name='changeCourse[]']");
     const spanIdMatch = item.find("span[id^='cid']").attr("id")?.match(/^cid(\d+)$/);
@@ -804,6 +963,24 @@ export function parseCatalogHtml(html: string): ParsedCatalogPage {
   };
 }
 
+/**
+ * The top-level faculties of `modules/auth/listfaculties.php` (4.1+) or `listfaculte.php` (3.x):
+ * every faculty link (`courses.php?fc=N`, `opencourses.php?fc=N` on 3.x) outside the breadcrumb.
+ */
+export function parseFacultyList(html: string): FacultyLink[] {
+  const $ = cheerio.load(html);
+  const out: FacultyLink[] = [];
+  $("a[href*='courses.php?fc=']").each((_, a) => {
+    if ($(a).closest(".breadcrumb, ol.breadcrumb, nav[aria-label='breadcrumb']").length) return;
+    const fc = Number(($(a).attr("href") || "").match(/courses\.php\?(?:[^"'#]*&)?fc=(\d+)/)?.[1]);
+    const name = $(a).text().replace(/\s+/g, " ").trim();
+    if (!Number.isInteger(fc) || !name || out.some((f) => f.fc === fc)) return;
+    const code = facultyCodeNear($(a));
+    out.push(code ? { fc, name, code } : { fc, name });
+  });
+  return out;
+}
+
 /** Extracts user display name from a logged-in eClass page header/profile. */
 export function parseUserDisplayName(html: string): string | undefined {
   const $ = cheerio.load(html);
@@ -829,7 +1006,12 @@ export function parseUserDisplayName(html: string): string | undefined {
 /** True when an eClass response is the login page / SSO form instead of the requested content. */
 export function isLoggedOutPage(url: string, html: string): boolean {
   if (/login_form\.php|\/cas\/login|:\/\/sso\.|\/idp\/|\/Shibboleth\.sso/i.test(url)) return true;
+  // Keycloak sign-in / login actions, Shibboleth IdP profiles, HMU's own SSO
+  if (/\/realms\/[^/]+\/(?:protocol\/openid-connect|login-actions)\//i.test(url)) return true;
+  if (/\/idp\/profile\//i.test(url) || /:\/\/auth\.hmu\.gr\//i.test(url)) return true;
   if (html.includes("jumbotron-login")) return true;
+  // Open eClass 3.x home page sign-in box
+  if (/<form\b[^>]*\baction=["'][^"']*\?login_page=1/i.test(html) && /<input\b[^>]*\btype=["']?password/i.test(html)) return true;
   // A visible username + password field. Catalog pages also carry hidden uname/pass inputs on
   // "guest access" buttons of courses that allow guests, which are not a login page.
   const visibleField = (name: string) =>

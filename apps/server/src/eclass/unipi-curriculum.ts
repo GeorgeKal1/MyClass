@@ -104,6 +104,21 @@ export const SEMESTERS: Record<number, SemesterMeta> = {
     labelEn: "Postgraduate",
     folder: "Μεταπτυχιακά",
   },
+  // Five-year programmes (polytechnics) of other universities; UniPi has none
+  12: {
+    index: 12,
+    label: "Θ' Εξάμηνο (5ο Έτος · Χειμερινό)",
+    shortLabel: "Θ' Εξάμηνο",
+    labelEn: "9th Semester (Year 5 · Fall)",
+    folder: "Θ_Εξάμηνο",
+  },
+  13: {
+    index: 13,
+    label: "Ι' Εξάμηνο (5ο Έτος · Εαρινό)",
+    shortLabel: "Ι' Εξάμηνο",
+    labelEn: "10th Semester (Year 5 · Spring)",
+    folder: "Ι_Εξάμηνο",
+  },
 };
 
 /**
@@ -531,12 +546,15 @@ export function detectUniPiDepartmentFromUsername(rawUsername: string): string {
 /* Smart Academic-Year Filtering (Assignments, Documents, News)        */
 /* ------------------------------------------------------------------ */
 
-export function getCurrentAcademicYearBounds(now = new Date()): {
+export interface AcademicYearBounds {
   startYear: number;
   endYear: number;
   startMs: number;
   label: string;
-} {
+}
+
+/** The academic year starts on 25 September (after the September resits); a university profile may override it. */
+export function getCurrentAcademicYearBounds(now = new Date()): AcademicYearBounds {
   const year = now.getFullYear();
   const month = now.getMonth(); // 0 = Jan .. 8 = Sep
   const startYear = month >= 7 ? year : year - 1;
@@ -550,8 +568,8 @@ export function getCurrentAcademicYearBounds(now = new Date()): {
  * "2025_2026", "fall2025", "Διαφάνειες μαθήματος 2025", "Σεπτέμβριος 2025") and does
  * NOT mention the current academic year (e.g. "2026-2027", "2026_2027", "2026").
  */
-export function hasPastAcademicYearTag(text: string, now = new Date()): boolean {
-  const { startYear, endYear } = getCurrentAcademicYearBounds(now);
+export function hasPastAcademicYearTag(text: string, now = new Date(), bounds = getCurrentAcademicYearBounds(now)): boolean {
+  const { startYear, endYear } = bounds;
   const s = text.toLowerCase();
 
   // If it explicitly mentions the current academic year range (e.g. 2026-2027, 2026_2027, 2026-27, 2026-2206 typo on eClass), keep it!
@@ -595,14 +613,14 @@ export function hasPastAcademicYearTag(text: string, now = new Date()): boolean 
  * True for catalog entries that are exam rooms of a past exam period, e.g.
  * "ΕΞΕΤΑΣΗ ΦΕΒΡ2024" or "[ΨΣ-507] … - Εξετάσεις Φεβρ.24". Current exam rooms stay visible.
  */
-export function isPastExamRoom(title: string, now = new Date()): boolean {
+export function isPastExamRoom(title: string, now = new Date(), bounds = getCurrentAcademicYearBounds(now)): boolean {
   const t = title
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "");
   if (!/εξετασ|εξεταση|exam/.test(t)) return false;
-  if (hasPastAcademicYearTag(title, now)) return true;
-  const { startYear } = getCurrentAcademicYearBounds(now);
+  if (hasPastAcademicYearTag(title, now, bounds)) return true;
+  const { startYear } = bounds;
   const m = t.match(/(?:ιαν|φεβ|μαρ|απρ|μαι|ιουν|ιουλ|αυγ|σεπ|οκτ|νοε|δεκ|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-zα-ω]*\.?\s*'?(\d{2})(?![\d/])/);
   return Boolean(m && Number(m[1]) + 2000 < startYear);
 }
@@ -613,13 +631,14 @@ export function isPastExamRoom(title: string, now = new Date()): boolean {
 export function filterCurrentAcademicYearAssignments(
   assignments: Assignment[],
   now = new Date(),
+  bounds = getCurrentAcademicYearBounds(now),
 ): Assignment[] {
-  const { startMs } = getCurrentAcademicYearBounds(now);
+  const { startMs } = bounds;
   const nowMs = now.getTime();
 
   return assignments.filter((a) => {
     const t = a.title.trim();
-    if (hasPastAcademicYearTag(t, now)) return false;
+    if (hasPastAcademicYearTag(t, now, bounds)) return false;
 
     // Exclude past September / Embólimi / Epi Ptychio exam-period slots whose deadline has already passed or has no future deadline
     const isExamSlot = /σεπτ[εέ]μβρ|εμβ[οό]λιμ|επ[ιί]\s*πτυχ[ιί][ωο]/i.test(t);
@@ -645,12 +664,16 @@ export function filterCurrentAcademicYearAssignments(
  * 2025-2026 projects, old schedules/announcements) are hidden while keeping current-year projects
  * and timeless lecture material.
  */
-export function filterCurrentAcademicYearDocs(nodes: DocNode[], now = new Date()): DocNode[] {
-  const { startMs } = getCurrentAcademicYearBounds(now);
+export function filterCurrentAcademicYearDocs(
+  nodes: DocNode[],
+  now = new Date(),
+  bounds = getCurrentAcademicYearBounds(now),
+): DocNode[] {
+  const { startMs } = bounds;
 
   return nodes.filter((node) => {
     const name = node.name.trim();
-    if (hasPastAcademicYearTag(name, now)) return false;
+    if (hasPastAcademicYearTag(name, now, bounds)) return false;
 
     // If the file is an assignment/project/exam/schedule/announcement item uploaded in a previous academic year, filter it out
     const isTransientAcademicItem =
@@ -675,12 +698,13 @@ export function filterCurrentAcademicYearDocs(nodes: DocNode[], now = new Date()
 export function filterCurrentAcademicYearAnnouncements(
   announcements: Announcement[],
   now = new Date(),
+  bounds = getCurrentAcademicYearBounds(now),
 ): Announcement[] {
-  const { startMs } = getCurrentAcademicYearBounds(now);
+  const { startMs } = bounds;
   return announcements.filter((a) => {
     const dMs = new Date(a.date).getTime();
     if (!Number.isNaN(dMs) && dMs < startMs) return false;
-    if (hasPastAcademicYearTag(a.title, now) && (Number.isNaN(dMs) || dMs < startMs)) return false;
+    if (hasPastAcademicYearTag(a.title, now, bounds) && (Number.isNaN(dMs) || dMs < startMs)) return false;
     return true;
   });
 }

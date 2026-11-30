@@ -10,6 +10,8 @@ import type {
   CourseTool,
   DepartmentInfo,
   DocNode,
+  FacultyChoice,
+  FacultyTree,
   Message,
   MyStats,
   PortalWarning,
@@ -22,49 +24,29 @@ import { users, type UserRecord } from "../store.js";
 import { backgroundHitsFor, eclassDay, ensureHitLedger, noteEclassResponse, rememberCourseTitles } from "./hit-ledger.js";
 import { EclassHttp } from "./http.js";
 import {
-  parseAnnouncementsAjax,
   parseAnnouncementsRss,
-  parseAssignmentDetailHtml,
-  parseAssignmentsHtml,
-  parseAutoPostForm,
-  parseCasLoginForm,
   parseCalendarDeadlines,
-  parseCatalogHtml,
   parseCourseTools,
-  parseDocumentsHtml,
-  parseIdentityXml,
-  parseInboxAjax,
+  parseFacultyList,
   parseMessageBodyHtml,
   parseMobileCoursesXml,
-  parseMyCoursesHtml,
-  parseUserDisplayName,
   isFirewallBlock,
   isLoggedOutPage,
-  semesterFromText,
   type DataTablesResponse,
 } from "./parsers.js";
 import {
-  CS_COURSE_SEMESTER,
-  detectUniPiDepartmentFromUsername,
-  EXCLUDED_COURSE_CODES,
   filterCurrentAcademicYearAnnouncements,
   filterCurrentAcademicYearAssignments,
   filterCurrentAcademicYearDocs,
-  hasPastAcademicYearTag,
-  isPastExamRoom,
-  PORTAL_BASE_URL,
-  resolveSemesterForCourse,
-  resolveUniPiPortalForCourse,
   SEMESTERS,
   splitCourseTitle,
-  THALES_BASE_URL,
-  UNIPI_CENTRAL_BASE_URL,
-  UNIPI_DEPARTMENTS,
 } from "./unipi-curriculum.js";
-import { curriculumSemester, isPostgraduatePath, POSTGRAD_INDEX } from "./unipi-curricula.js";
-import { codeKey, isCodeMatch, resolveCourse, textMatchesQuery, type CourseResolution } from "./course-match.js";
+import { parseDepartmentId, profileFor, type CatalogContext, type SemesterContext } from "./profiles/index.js";
+import { isCodeMatch, resolveCourse, textMatchesQuery, type CourseResolution } from "./course-match.js";
 import { currentOrigin, ECLASS_MODULES, eclassHitFor, withOrigin } from "./request-origin.js";
-import { getUniversity } from "./universities.js";
+import { parsersFor } from "./parsers-3x.js";
+import { authenticatePortalSession, FirewallError, knownPortalInfo, portalRelease, portalSpecFor } from "./sso.js";
+import { getUniversity, portalKey } from "./universities.js";
 
 export interface SubmissionInput {
   files: Array<{ name: string; type: string; data: Buffer }>;
@@ -108,6 +90,18 @@ export interface EclassConnector {
   submitAssignment(courseCode: string, assignmentId: string, input: SubmissionInput): Promise<SubmissionResult>;
   getCourseTools(courseCode: string): Promise<CourseTool[]>;
   listDepartments(): Promise<DepartmentInfo[]>;
+  /**
+   * One level of a portal's live faculty tree (`fc` undefined = the top level), for picking a
+   * department. Public, hit-free catalog pages only; cached per portal for 24 h.
+   */
+  facultyTree(portalId: string, fc?: number): Promise<FacultyTree>;
+  /**
+   * The department the username names, where the university's usernames start with the
+   * department's eClass code ("tourem24001" -> the folder coded TOUREM). Public catalog pages only.
+   */
+  detectFaculty(): Promise<Omit<FacultyChoice, "universityId"> | undefined>;
+  /** The faculty-tree folder a department id (`${portalId}:${fc}`) names, with its name and path. */
+  facultyById(departmentId: string): Promise<Omit<FacultyChoice, "universityId"> | undefined>;
   defaultDepartmentId(): string;
   listCatalog(query?: string, departmentId?: string): Promise<CatalogCourse[]>;
   /**
@@ -157,10 +151,16 @@ const reauthInFlight = new Map<string, Promise<void>>();
 const authGeneration = new Map<string, number>();
 /** Which portal each course was found on (`${userId}|${CODE}` -> base URL). */
 const coursePortalByUser = new Map<string, string>();
+/** Semester a catalog folder gave a course (`${userId}|${CODE}`), for universities without curated curricula. */
+const catalogSemesterByUser = new Map<string, { semester?: string; semesterIndex?: number; semesterFolder?: string }>();
 /** Secondary portals (`${userId}|${base}`) whose login failed recently, so requests skip them for a while. */
 const secondaryLoginRefused = new Map<string, number>();
 const SECONDARY_RETRY_MS = 30 * 60 * 1000;
 const persistTimers = new Map<string, NodeJS.Timeout>();
+
+/** Faculty trees per `${portalBase}|${fc}` (public pages, the same for every student). */
+const facultyTreeCache = new Map<string, { at: number; tree: FacultyTree }>();
+const FACULTY_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Short-lived in-memory catalog cache per user
 const catalogCache = new Map<string, { expiresAt: number; items: CatalogCourse[] }>();
@@ -191,11 +191,6 @@ export function forgetUserSession(userId: string) {
   for (const key of [...openedByStudent.keys()]) if (key.startsWith(`${userId}|`)) forgetOpened(key);
 }
 
-class FirewallError extends Error {
-  constructor(host: string) {
-    super(`The university firewall of ${host} blocked the request. Try again in a few minutes.`);
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /* What the student opened (for the assistant)                         */
@@ -288,156 +283,28 @@ function hostOf(base: string): string {
   }
 }
 
-const departmentFamily = (id: string) => id.split("-")[0];
-
 /**
  * Ordered eClass portals for a student; the first one must authenticate for login to succeed.
- * Informatics: thales.cs.unipi.gr + eclass.unipi.gr. Digital Systems: eclass.unipi.gr +
- * Aristarchus (undergraduate) or Lefkippos (MSc). Everyone else: eclass.unipi.gr only.
- * A saved department of the same family (e.g. DS MSc for an "e…" username) adds its portals.
+ * University of Piraeus: from the username (see profiles/unipi.ts). Others: the registry's portals.
  */
-export function portalsForUser(_uni: University, username: string, chosenDepartmentId?: string): string[] {
-  const detected = detectUniPiDepartmentFromUsername(username);
-  const ids = [detected];
-  if (chosenDepartmentId && chosenDepartmentId !== detected && departmentFamily(chosenDepartmentId) === departmentFamily(detected)) {
-    ids.push(chosenDepartmentId);
-  }
-  const portals = ids.flatMap((id) => UNIPI_DEPARTMENTS.find((d) => d.id === id)?.portals ?? ["central" as const]);
-  return [...new Set(portals.map((p) => PORTAL_BASE_URL[p]))];
+export function portalsForUser(uni: University, username: string, chosenDepartmentId?: string): string[] {
+  return profileFor(uni).portalsForUser(username, chosenDepartmentId);
 }
 
-/** The department whose catalog the student browses: their saved choice, else detected from the username. */
+/** The department whose catalog the student browses ("" when they have not picked one yet). */
 export function userDepartmentId(user: UserRecord): string {
-  const chosen = user.settings.departmentId;
-  if (chosen && UNIPI_DEPARTMENTS.some((d) => d.id === chosen)) return chosen;
-  return detectUniPiDepartmentFromUsername(user.username);
+  return profileFor(user.universityId).userDepartmentId(user);
 }
 
-/**
- * Authenticates one Open eClass portal (`baseUrl`) into the provided cookie jar using the
- * university SSO (CAS, or Shibboleth/SAML), falling back to eClass' native login.
- * Throws unless the portal ends up with an active session.
- */
-export function authenticatePortalSession(
-  http: EclassHttp,
-  baseUrl: string,
-  username: string,
-  password: string,
-): Promise<{ displayName?: string; mobileToken?: string }> {
-  return withOrigin("login", () => authenticatePortalSessionNow(http, baseUrl, username, password));
+/** The base URL a URL belongs to, compared with its path (two portals can share a host). */
+function isOnPortal(url: URL, portalBase: string): boolean {
+  const base = new URL(portalBase);
+  if (url.host !== base.host) return false;
+  const prefix = base.pathname.replace(/\/+$/, "");
+  return !prefix || url.pathname === prefix || url.pathname.startsWith(`${prefix}/`);
 }
 
-async function authenticatePortalSessionNow(
-  http: EclassHttp,
-  baseUrl: string,
-  username: string,
-  password: string,
-): Promise<{ displayName?: string; mobileToken?: string }> {
-  const base = baseUrl.replace(/\/$/, "");
-  const host = hostOf(base);
-
-  // Discover the SSO start URL from midentity.php when available
-  let ssoStartUrl = `${base}/modules/auth/cas.php?next=/modules/mobile/mtoken.php`;
-  let hasSso = true;
-  try {
-    const idRes = await http.getText(`${base}/modules/mobile/midentity.php`);
-    if (idRes.html.includes("<identity")) {
-      const parsed = parseIdentityXml(idRes.html, base);
-      if (parsed.casUrl) ssoStartUrl = parsed.casUrl;
-      else hasSso = /<auth[^>]+url=/.test(idRes.html);
-    }
-  } catch {
-    /* ignore – use default cas.php */
-  }
-
-  let mobileToken: string | undefined;
-  const takeToken = (loc?: string) => {
-    if (loc?.startsWith("eclass-token:")) {
-      mobileToken = decodeURIComponent(loc).split("|")[1];
-      return true;
-    }
-    return false;
-  };
-
-  if (hasSso) {
-    let page = await http.request(ssoStartUrl);
-    let html = takeToken(page.unfollowedLocation) ? "" : await page.text();
-    let credentialsSent = false;
-
-    // Walk the SSO flow: login form -> (optional SAML/proceed auto-post forms) -> back to eClass
-    for (let hop = 0; hop < 8 && !mobileToken; hop++) {
-      if (isFirewallBlock(page.status, html)) throw new FirewallError(hostOf(page.url));
-      const loginForm = parseCasLoginForm(html, page.url);
-      if (loginForm?.passField && !/\/modules\/|login_form\.php/.test(new URL(page.url).pathname)) {
-        if (credentialsSent) {
-          throw new Error("Invalid username or password (check your university SSO credentials)");
-        }
-        credentialsSent = true;
-        page = await http.request(loginForm.actionUrl, {
-          method: "POST",
-          form: {
-            ...loginForm.fields,
-            [loginForm.userField ?? "username"]: username,
-            [loginForm.passField]: password,
-          },
-          headers: { Referer: page.url, Origin: new URL(page.url).origin },
-        });
-        html = takeToken(page.unfollowedLocation) ? "" : await page.text();
-        continue;
-      }
-      const autoForm = parseAutoPostForm(html, page.url);
-      if (autoForm) {
-        page = await http.request(autoForm.actionUrl, {
-          method: "POST",
-          form: autoForm.fields,
-          headers: { Referer: page.url },
-        });
-        html = takeToken(page.unfollowedLocation) ? "" : await page.text();
-        continue;
-      }
-      break;
-    }
-  }
-
-  // Step 2: make sure the regular web session is active (needed for every HTML page we scrape)
-  let portfolio = await http.getText(`${base}/main/portfolio.php`);
-  if (isFirewallBlock(portfolio.status, portfolio.html)) throw new FirewallError(host);
-
-  if (isLoggedOutPage(portfolio.url, portfolio.html) && mobileToken) {
-    await http.request(
-      `${base}/modules/mobile/mlogin.php?redirect=${encodeURIComponent(`${base}/main/portfolio.php`)}`,
-      { method: "POST", form: { token: mobileToken } },
-    );
-    portfolio = await http.getText(`${base}/main/portfolio.php`);
-  }
-
-  if (isLoggedOutPage(portfolio.url, portfolio.html)) {
-    // Native eClass account (no SSO, or SSO account linked to a local one)
-    const mlogin = await http.request(`${base}/modules/mobile/mlogin.php`, {
-      method: "POST",
-      form: { uname: username, pass: password },
-    });
-    const tokenText = (await mlogin.text()).trim();
-    if (tokenText && !/^(FAILED|USERNOTACTIVE|NOTENABLED|EXPIRED)$/.test(tokenText) && tokenText.length < 200) {
-      mobileToken = tokenText;
-      await http.request(
-        `${base}/modules/mobile/mlogin.php?redirect=${encodeURIComponent(`${base}/main/portfolio.php`)}`,
-        { method: "POST", form: { token: mobileToken } },
-      );
-      portfolio = await http.getText(`${base}/main/portfolio.php`);
-    }
-  }
-
-  if (isLoggedOutPage(portfolio.url, portfolio.html)) {
-    throw new Error(
-      `Signed in to the university SSO, but ${host} did not open an eClass session. ` +
-        `Log in once at https://${host} in a browser (to accept the terms / create your eClass account), then try again.`,
-    );
-  }
-
-  if (mobileToken) http.tokens[base] = mobileToken;
-  return { displayName: parseUserDisplayName(portfolio.html), mobileToken };
-}
+export { authenticatePortalSession };
 
 /**
  * Performs a fresh login on every portal the student uses and returns the authenticated
@@ -469,7 +336,7 @@ export async function performEclassLogin(
 }
 
 export function getConnectorForUser(user: UserRecord, passwordOverride?: string): EclassConnector {
-  return createLiveConnector(user, getUniversity(), passwordOverride);
+  return createLiveConnector(user, getUniversity(user.universityId), passwordOverride);
 }
 
 /* ------------------------------------------------------------------ */
@@ -477,8 +344,12 @@ export function getConnectorForUser(user: UserRecord, passwordOverride?: string)
 /* ------------------------------------------------------------------ */
 
 function createLiveConnector(user: UserRecord, uni: University, passwordOverride?: string): EclassConnector {
-  const portals = portalsForUser(uni, user.username, user.settings.departmentId);
+  const profile = profileFor(uni);
+  const portals = profile.portalsForUser(user.username, user.settings.departmentId);
   const primaryBase = portals[0];
+  const bounds = () => profile.academicYearBounds(new Date());
+  /** The parsers of one portal's Open eClass release (3.x or 4.x, from midentity.php). */
+  const P = (portalBase: string) => parsersFor(portalRelease(portalBase));
   ensureHitLedger(user);
   const uidByBase = new Map<string, number>();
   const csrfTokenByBase = new Map<string, string>();
@@ -488,40 +359,15 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
   const openedKey = (kind: "docs" | "url" | "file" | "asg", courseCode: string, rest: string) =>
     `${user.id}|${kind}|${courseCode.toUpperCase()}|${rest}`;
 
-  /**
-   * Semester grouping, most specific first: curated Informatics curriculum, postgraduate programme
-   * folders, a semester named in the title, the department's study guide, then faculty-folder names.
-   */
-  const semesterFor = (
-    code: string,
-    title: string,
-    hints: string[] = [],
-    ctx: { deptId?: string; publicCode?: string; postgraduate?: boolean } = {},
-  ) => {
-    if (resolveUniPiPortalForCourse(code) === "thales" || CS_COURSE_SEMESTER[code.toUpperCase()]) {
-      const sem = resolveSemesterForCourse(code, title);
-      return { semester: sem.shortLabel, semesterIndex: sem.index, semesterFolder: sem.folder };
-    }
-    const fromText = (text: string) => {
-      const n = semesterFromText(text);
-      return n === undefined ? undefined : Math.min(n, 9);
-    };
-    const idx = ctx.postgraduate
-      ? POSTGRAD_INDEX
-      : (fromText(title) ??
-        curriculumSemester(ctx.deptId, { code, publicCode: ctx.publicCode, title }) ??
-        hints.map(fromText).find((n) => n !== undefined));
-    const sem = idx !== undefined ? SEMESTERS[idx] : undefined;
-    return sem
-      ? { semester: sem.shortLabel, semesterIndex: sem.index, semesterFolder: sem.folder }
-      : { semester: undefined, semesterIndex: undefined, semesterFolder: undefined };
-  };
+  /** Semester grouping comes from the university's profile (UniPi: curated curricula and study guides). */
+  const semesterFor = (code: string, title: string, hints: string[] = [], ctx: SemesterContext = {}) =>
+    profile.semesterFor(code, title, hints, ctx);
 
   const resolvePortalBase = (courseCode?: string): string => {
     if (!courseCode) return primaryBase;
     const known = coursePortalByUser.get(`${user.id}|${courseCode.toUpperCase()}`);
     if (known) return known;
-    return PORTAL_BASE_URL[resolveUniPiPortalForCourse(courseCode)];
+    return profile.resolvePortalForCourse(courseCode);
   };
 
   const getHttp = (): EclassHttp => {
@@ -609,7 +455,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
   /** Runs `doRequest`; if the portal answers with a login page, re-authenticates once and retries. */
   /** Tells the hit ledger about a response that reached eClass with an active session. */
   const noteHits = (portalBase: string, hops: string[]) => {
-    for (const url of hops) noteEclassResponse(user, hostOf(portalBase), url);
+    for (const url of hops) noteEclassResponse(user, portalKey(portalBase), url);
   };
 
   const withSession = async <T extends { url: string; html: string; status: number; hops: string[] }>(
@@ -669,7 +515,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
   const tidyTitle = <T extends { code: string; title: string; publicCode?: string }>(
     c: T,
     hints: string[] = [],
-    ctx: { deptId?: string; postgraduate?: boolean } = {},
+    ctx: SemesterContext = {},
   ) => {
     const split = splitCourseTitle(c.title);
     const publicCode = split.curriculumCode ?? c.publicCode;
@@ -687,12 +533,19 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
   const decorateCourse = (c: Course, portalBase: string): Course => {
     coursePortalByUser.set(`${user.id}|${c.code.toUpperCase()}`, portalBase);
     // The raw eClass title, which is what the usage log prints for this course
-    rememberCourseTitles(user, hostOf(portalBase), [{ code: c.code, title: c.title }]);
+    rememberCourseTitles(user, portalKey(portalBase), [{ code: c.code, title: c.title }]);
+    // Enrolled courses are read against the student's own department curriculum
+    const tidy = tidyTitle(c, [], { deptId: profile.userDepartmentId(user) });
+    // Universities without curated curricula: the catalog folder the course was last seen in
+    const fromCatalog =
+      profile.useCatalogSemesters && tidy.semesterIndex === undefined
+        ? catalogSemesterByUser.get(`${user.id}|${c.code.toUpperCase()}`)
+        : undefined;
     return {
       ...c,
-      // Enrolled courses are read against the student's own department curriculum
-      ...tidyTitle(c, [], { deptId: userDepartmentId(user) }),
-      portal: hostOf(portalBase),
+      ...tidy,
+      ...(fromCatalog ?? {}),
+      portal: portalKey(portalBase),
       url: c.url ?? `${portalBase}/courses/${encodeURIComponent(c.code)}/`,
       enrolled: true,
     };
@@ -705,18 +558,19 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
   const listPortalCourses = async (portalBase: string): Promise<Course[]> => {
     const host = hostOf(portalBase);
     const { html } = await authedGet(portalBase, `${portalBase}/main/my_courses.php?term=`);
-    const parsed = parseMyCoursesHtml(html);
+    const parsed = P(portalBase).myCourses(html);
     if (parsed.uid) uidByBase.set(portalBase, parsed.uid);
     if (parsed.courses.length > 0) {
       console.log(`[courses] ${host}: ${parsed.courses.length} via my_courses`);
       return parsed.courses.map((c) => decorateCourse(c, portalBase));
     }
 
-    // Mobile API (same data source as the official eClass app)
+    // Mobile API (same data source as the official eClass app), where the portal has it switched on
     const http = getHttp();
-    const cookies = await http.jar.getCookies(portalBase);
+    const mobileApi = portalSpecFor(portalBase).mobileApi && knownPortalInfo(portalBase).mobileApi !== false;
+    const cookies = mobileApi ? await http.jar.getCookies(portalBase) : [];
     const tokens = [
-      http.tokens[portalBase],
+      mobileApi ? http.tokens[portalBase] : undefined,
       ...cookies.filter((c) => /^PHPSESSID$|sess/i.test(c.key)).map((c) => c.value),
     ].filter((t, i, arr): t is string => Boolean(t) && arr.indexOf(t) === i);
     for (const token of tokens) {
@@ -738,7 +592,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
 
     // Portfolio page links (older themes)
     const portfolio = await authedGet(portalBase, `${portalBase}/main/portfolio.php`);
-    const fromPortfolio = parseMyCoursesHtml(portfolio.html).courses;
+    const fromPortfolio = P(portalBase).myCourses(portfolio.html).courses;
     console.log(`[courses] ${host}: ${fromPortfolio.length} via portfolio`);
     return fromPortfolio.map((c) => decorateCourse(c, portalBase));
   };
@@ -751,15 +605,15 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
           return await listPortalCourses(p);
         } catch (err) {
           const message = (err as Error).message || "Unknown error";
-          console.warn(`[courses] ${hostOf(p)} failed: ${message}`);
-          warnings.push({ portal: hostOf(p), message });
+          console.warn(`[courses] ${portalKey(p)} failed: ${message}`);
+          warnings.push({ portal: portalKey(p), message });
           return [];
         }
       }),
     );
     const byCode = new Map<string, Course>();
     for (const c of lists.flat()) {
-      if (EXCLUDED_COURSE_CODES.has(c.code)) continue;
+      if (profile.excludedCourseCodes.has(c.code)) continue;
       if (!byCode.has(c.code)) byCode.set(c.code, c);
     }
     const courses = [...byCode.values()].sort(
@@ -782,8 +636,8 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
     const dirParam = dir && dir !== "/" ? `&openDir=${encodeURIComponent(dir)}` : "";
     const pageUrl = `${portalBase}/modules/document/index.php?course=${encodeURIComponent(courseCode)}${dirParam}`;
     const { html, url } = await authedGet(portalBase, pageUrl);
-    const { nodes, dirZipUrl } = parseDocumentsHtml(html, url);
-    const currentYearNodes = filterCurrentAcademicYearDocs(nodes);
+    const { nodes, dirZipUrl } = P(portalBase).documents(html, url);
+    const currentYearNodes = filterCurrentAcademicYearDocs(nodes, new Date(), bounds());
     if (dirZipUrl && (dir === "/" || !dir)) {
       rememberOpened(openedKey("url", courseCode, "__ROOT_ZIP__"), dirZipUrl);
     }
@@ -830,7 +684,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
                 : `${portalBase}/modules/auth/courses.php`;
             try {
               const { html } = await authedGet(portalBase, url);
-              return { node, parsed: parseCatalogHtml(html) };
+              return { node, parsed: P(portalBase).catalog(html) };
             } catch (err) {
               console.warn(`[catalog] ${hostOf(portalBase)} fc=${node.fc}: ${(err as Error).message}`);
               return null;
@@ -854,90 +708,28 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
     return out;
   };
 
-  const defaultDepartmentId = () => userDepartmentId(user);
+  const defaultDepartmentId = () => profile.userDepartmentId(user);
 
+  /** One department's catalog, built by the university's profile from crawled faculty folders. */
   const fetchCatalog = async (departmentId: string): Promise<CatalogCourse[]> => {
-    const fromCrawl = (rows: Array<CatalogCourse & { facultyPath: string[] }>, portalBase: string, deptName?: string) =>
-      rows
-        .filter((c) => !EXCLUDED_COURSE_CODES.has(c.code.toUpperCase()))
-        .map(({ facultyPath, ...c }) => {
-          coursePortalByUser.set(`${user.id}|${c.code.toUpperCase()}`, portalBase);
-          return {
-            ...c,
-            ...tidyTitle(c, [...facultyPath].reverse(), { deptId: departmentId, postgraduate: isPostgraduatePath(facultyPath) }),
-            departmentId,
-            departmentName: deptName ?? facultyPath[0],
-            portal: hostOf(portalBase),
-            url: `${portalBase}/courses/${encodeURIComponent(c.code)}/`,
-          } satisfies CatalogCourse;
-        });
-
-    {
-      const dept = UNIPI_DEPARTMENTS.find((d) => d.id === departmentId) ?? UNIPI_DEPARTMENTS[0];
-      const batches = await Promise.all(
-        dept.sources.map(async (src) => {
-          const portalBase = PORTAL_BASE_URL[src.portal];
-          // Thales sources are single folders; other roots fan out into programme -> semester folders
-          const rows = await crawlFaculty(portalBase, src.fc, { maxDepth: src.portal === "thales" ? 0 : 3, maxPages: 60, skipFc: src.skipFc });
-          return rows.map(({ facultyPath, ...c }) => {
-            coursePortalByUser.set(`${user.id}|${c.code.toUpperCase()}`, portalBase);
-            const sem =
-              src.portal === "thales"
-                ? (() => {
-                    const s = resolveSemesterForCourse(c.code, c.title, src.defaultYear);
-                    return { semester: s.shortLabel, semesterIndex: s.index, semesterFolder: s.folder };
-                  })()
-                : tidyTitle(c, [...facultyPath].reverse(), {
-                    deptId: dept.id,
-                    // Lefkippos is a postgraduate portal on its own; there its semesters are the programme's
-                    postgraduate: src.portal === "central" && isPostgraduatePath(facultyPath),
-                  });
-            return {
-              ...c,
-              ...sem,
-              departmentId: dept.id,
-              departmentName: dept.name,
-              portal: hostOf(portalBase),
-              url: `${portalBase}/courses/${encodeURIComponent(c.code)}/`,
-            } satisfies CatalogCourse;
-          });
-        }),
-      );
-      // Old exam rooms / past-year copies ("ΕΞΕΤΑΣΗ ΦΕΒΡ2024", "… 2023-2024") are not real courses any more
-      let items: CatalogCourse[] = batches
-        .flat()
-        .filter((c) => !EXCLUDED_COURSE_CODES.has(c.code.toUpperCase()) && !hasPastAcademicYearTag(c.title) && !isPastExamRoom(c.title));
-
-      for (const extra of dept.extraCentralCourses ?? []) {
-        if (items.some((c) => c.code.toUpperCase() === extra.code.toUpperCase())) continue;
-        const sem = SEMESTERS[extra.semesterIndex] ?? SEMESTERS[1];
-        items.push({
-          code: extra.code,
-          publicCode: extra.publicCode,
-          title: extra.title,
-          professor: extra.professor,
-          numericId: extra.numericId,
-          enrolled: false,
-          locked: false,
-          semester: sem.shortLabel,
-          semesterIndex: sem.index,
-          semesterFolder: sem.folder,
-          departmentId: dept.id,
-          departmentName: dept.name,
-          portal: hostOf(UNIPI_CENTRAL_BASE_URL),
+    const ctx: CatalogContext = {
+      user,
+      crawl: crawlFaculty,
+      tidyTitle,
+      notePortal: (code, portalBase) => coursePortalByUser.set(`${user.id}|${code.toUpperCase()}`, portalBase),
+    };
+    const items = await profile.fetchCatalog(ctx, departmentId);
+    if (profile.useCatalogSemesters) {
+      for (const c of items) {
+        if (c.semesterIndex === undefined) continue;
+        catalogSemesterByUser.set(`${user.id}|${c.code.toUpperCase()}`, {
+          semester: c.semester,
+          semesterIndex: c.semesterIndex,
+          semesterFolder: c.semesterFolder,
         });
       }
-
-      // The curated faculty ids can drift; fall back to the student's own faculty page
-      if (items.length === 0 && dept.sources.every((s) => s.portal === "central")) {
-        items = fromCrawl(
-          await crawlFaculty(UNIPI_CENTRAL_BASE_URL, undefined, { maxDepth: 2, maxPages: 25 }),
-          UNIPI_CENTRAL_BASE_URL,
-          dept.name,
-        );
-      }
-      return items;
     }
+    return items;
   };
 
   const listCatalog = async (query?: string, departmentId?: string): Promise<CatalogCourse[]> => {
@@ -981,19 +773,11 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
     );
   };
 
-  /** The department whose catalog holds a course code, from the portal the code lives on. */
-  const departmentForCode = (query: string): string | undefined => {
-    const key = codeKey(query.trim());
-    if (!/^[A-Z][A-Z-]*\d/.test(key)) return undefined;
-    const portal = resolveUniPiPortalForCourse(key);
-    return portal === "thales" ? "cs-ug" : portal === "aristarchus" ? "ds" : portal === "lefkippos" ? "ds-pg" : undefined;
-  };
-
   const findCatalogCourse = async (query: string, departmentId?: string): Promise<CourseResolution<CatalogCourse>> => {
     const own = defaultDepartmentId();
-    const asked = departmentId && UNIPI_DEPARTMENTS.some((d) => d.id === departmentId) ? departmentId : undefined;
+    const asked = departmentId && profile.isDepartmentId(departmentId) ? departmentId : undefined;
     const depts = [asked ?? own];
-    const byCode = departmentForCode(query);
+    const byCode = profile.departmentForCode(query);
     if (byCode && !depts.includes(byCode)) depts.push(byCode);
     if (asked && !depts.includes(own)) depts.push(own);
 
@@ -1013,12 +797,9 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
 
   /** Open eClass 4.x AJAX registration: POST `course_submit.php` with `{ cid, state, token }`. */
   const fetchPortalCsrfToken = async (portalBase: string): Promise<string | undefined> => {
-    const fcUrl =
-      portalBase === THALES_BASE_URL
-        ? `${portalBase}/modules/auth/courses.php?fc=19`
-        : `${portalBase}/modules/auth/courses.php`;
+    const fcUrl = profile.csrfPageFor(portalBase, user);
     const { html } = await authedGet(portalBase, fcUrl);
-    const { csrfToken } = parseCatalogHtml(html);
+    const { csrfToken } = P(portalBase).catalog(html);
     if (csrfToken) csrfTokenByBase.set(portalBase, csrfToken);
     return csrfToken;
   };
@@ -1135,7 +916,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
           for (const r of rows) {
             if (r.visits > 0 && (!earliestOwnDay || r.day < earliestOwnDay)) earliestOwnDay = r.day;
           }
-          const host = hostOf(portalBase);
+          const host = portalKey(portalBase);
           const adjusted = subtractBackground(rows, backgroundHitsFor(user, host, from, to), ECLASS_MODULES);
           removedVisits += adjusted.removedVisits;
           removedSeconds += adjusted.removedSeconds;
@@ -1145,8 +926,8 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
           return adjusted.rows;
         } catch (err) {
           const message = (err as Error).message || "Unknown error";
-          console.warn(`[stats] ${hostOf(portalBase)} failed: ${message}`);
-          warnings.push({ portal: hostOf(portalBase), message });
+          console.warn(`[stats] ${portalKey(portalBase)} failed: ${message}`);
+          warnings.push({ portal: portalKey(portalBase), message });
           return [];
         }
       }),
@@ -1178,6 +959,146 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
     };
   };
 
+  const facultyTree = async (portalId: string, fc?: number): Promise<FacultyTree> => {
+    const portal = uni.portals.find((p) => p.id === portalId);
+    if (!portal) throw new Error("Unknown portal");
+    const base = portal.baseUrl;
+    const key = `${base}|${fc ?? "root"}`;
+    const cached = facultyTreeCache.get(key);
+    if (cached && Date.now() - cached.at < FACULTY_TTL_MS) return cached.tree;
+
+    let tree: FacultyTree;
+    const fromCatalogPage = (html: string, at: number): FacultyTree => {
+      const parsed = P(base).catalog(html);
+      return {
+        portalId,
+        fc: at,
+        name: parsed.currentFacultyName,
+        path: parsed.ancestorFaculties.map((f) => ({ fc: f.fc, name: f.name })),
+        nodes: parsed.childFaculties.map((f) => ({ fc: f.fc, name: f.name, ...(f.code ? { code: f.code } : {}) })),
+        courseCount: parsed.courses.length,
+      };
+    };
+    if (fc === undefined) {
+      // listfaculties.php from 4.1 on, listfaculte.php before; a single root redirects to its own page
+      const page = P(base).facultyListPage;
+      const res = await authedGet(base, `${base}/modules/auth/${page}`);
+      const single = res.url.match(/courses\.php\?(?:[^#]*&)?fc=(\d+)/);
+      const listed = single ? [] : parseFacultyList(res.html);
+      if (single) {
+        tree = { ...fromCatalogPage(res.html, Number(single[1])), path: [] };
+      } else if (listed.length) {
+        tree = { portalId, path: [], nodes: listed, courseCount: 0 };
+      } else {
+        // A portal that hides its course menu (`dont_display_courses_menu`: University of Crete's School
+        // of Education, 2026-11-28) sends listfaculties.php home. courses.php without fc still opens the
+        // student's own department, and the first folder of its trail is the top of the tree.
+        const own = await authedGet(base, `${base}/modules/auth/courses.php`);
+        const parsed = P(base).catalog(own.html);
+        const top = parsed.ancestorFaculties[0];
+        tree = top
+          ? { ...(await facultyTree(portalId, top.fc)), path: [] }
+          : {
+              portalId,
+              name: parsed.currentFacultyName,
+              path: [],
+              nodes: parsed.childFaculties.map((f) => ({ fc: f.fc, name: f.name, ...(f.code ? { code: f.code } : {}) })),
+              courseCount: parsed.courses.length,
+            };
+      }
+    } else {
+      const res = await authedGet(base, `${base}/modules/auth/courses.php?fc=${fc}`);
+      tree = fromCatalogPage(res.html, fc);
+    }
+    facultyTreeCache.set(key, { at: Date.now(), tree });
+    return tree;
+  };
+
+  /**
+   * The department a username names. Some universities give students usernames that start with
+   * their department's eClass code (Aegean: "tourem24001", folder "(TOUREM)"); the profile turns the
+   * username into candidate codes, matched against the top of each portal's faculty tree and one
+   * level below it (schools -> departments). Public, hit-free catalog pages, cached for 24 h.
+   */
+  const detectFaculty = async (): Promise<Omit<FacultyChoice, "universityId"> | undefined> => {
+    const want = profile.departmentCodesForUsername(user.username).map((c) => c.toLowerCase());
+    if (!want.length) return undefined;
+    const pick = (nodes: FacultyTree["nodes"]) => {
+      for (const code of want) {
+        const hit = nodes.find((n) => n.code?.toLowerCase() === code);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    for (const portal of uni.portals.filter((p) => p.status !== "unreachable")) {
+      try {
+        const root = await facultyTree(portal.id);
+        const rootPath = [...root.path.map((p) => p.name), ...(root.fc !== undefined && root.name ? [root.name] : [])];
+        const top = pick(root.nodes);
+        if (top) return { portalId: portal.id, fc: top.fc, name: top.name, path: rootPath.slice(0, 10) };
+        // Schools at the top, departments under them: a short list only, a long one is the departments
+        if (root.nodes.length > 20) continue;
+        for (const school of root.nodes) {
+          const tree = await facultyTree(portal.id, school.fc);
+          const hit = pick(tree.nodes);
+          if (hit) return { portalId: portal.id, fc: hit.fc, name: hit.name, path: [...rootPath, school.name].slice(0, 10) };
+        }
+      } catch (err) {
+        console.warn(`[department] ${hostOf(portal.baseUrl)}: ${(err as Error).message}`);
+      }
+    }
+    return undefined;
+  };
+
+  const facultyById = async (departmentId: string): Promise<Omit<FacultyChoice, "universityId"> | undefined> => {
+    const dept = parseDepartmentId(uni, departmentId);
+    if (!dept) return undefined;
+    const tree = await facultyTree(dept.portal.id, dept.fc);
+    // The name as the folder's parent lists it, else as its own page does
+    const parent = tree.path.length ? await facultyTree(dept.portal.id, tree.path[tree.path.length - 1].fc).catch(() => undefined) : undefined;
+    const name = tree.name || parent?.nodes.find((n) => n.fc === dept.fc)?.name;
+    return name ? { portalId: dept.portal.id, fc: dept.fc, name, path: tree.path.map((p) => p.name).slice(0, 10) } : undefined;
+  };
+
+  /**
+   * The departments next to the student's own in the live faculty tree (its school's and the other
+   * schools'), so the department menus offer a choice like UniPi's. Public, hit-free catalog pages,
+   * cached for 24 h; a folder that does not load is left out.
+   */
+  const treeDepartments = async (own: DepartmentInfo): Promise<DepartmentInfo[]> => {
+    const dept = parseDepartmentId(uni, own.id);
+    if (!dept) return [own];
+    const { portal } = dept;
+    const [root, { path }] = [await facultyTree(portal.id), await facultyTree(portal.id, dept.fc)];
+    const parent = path[path.length - 1];
+    let rows: Array<{ node: FacultyTree["nodes"][number]; school?: string }>;
+    if (!parent || parent.fc === root.fc) {
+      // Departments right under the top of the tree (Aegean)
+      rows = root.nodes.map((node) => ({ node }));
+    } else {
+      // Departments inside schools: every school's, four requests at a time
+      const above = path.length > 1 ? await facultyTree(portal.id, path[path.length - 2].fc) : root;
+      const schools = above.nodes.length <= 20 ? above.nodes : [parent];
+      rows = [];
+      for (let i = 0; i < schools.length; i += 4) {
+        const trees = await Promise.all(
+          schools.slice(i, i + 4).map((sc) => facultyTree(portal.id, sc.fc).then((t) => ({ sc, t }), () => undefined)),
+        );
+        for (const x of trees) {
+          if (x) rows.push(...x.t.nodes.map((node) => ({ node, school: x.sc.name })));
+        }
+      }
+    }
+    // "Undergraduate" under every department: the folder above tells them apart
+    const count = new Map<string, number>();
+    for (const { node } of rows) count.set(node.name, (count.get(node.name) ?? 0) + 1);
+    const list = rows.map(({ node, school }) => {
+      const name = school && (count.get(node.name) ?? 0) > 1 ? `${school} - ${node.name}` : node.name;
+      return { id: `${portal.id}:${node.fc}`, name, nameEn: name, portalLabel: portal.label };
+    });
+    return list.some((d) => d.id === own.id) ? list : [own, ...list];
+  };
+
   return {
     async verifyLogin() {
       const pw = getPassword();
@@ -1204,14 +1125,14 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
           `${portalBase}/modules/announcements/rss.php?c=${encodeURIComponent(courseCode)}`,
         ).catch(() => null);
         const fromRss = rss ? parseAnnouncementsRss(rss.html, courseCode) : [];
-        if (fromRss.length > 0) return filterCurrentAcademicYearAnnouncements(fromRss);
+        if (fromRss.length > 0) return filterCurrentAcademicYearAnnouncements(fromRss, new Date(), bounds());
 
         const json = await authedAjaxPost(
           portalBase,
           `${portalBase}/modules/announcements/index.php?course=${encodeURIComponent(courseCode)}`,
           { start: "0", length: "50", "search[value]": "" },
         );
-        return filterCurrentAcademicYearAnnouncements(parseAnnouncementsAjax(json, portalBase, { code: courseCode }));
+        return filterCurrentAcademicYearAnnouncements(P(portalBase).announcements(json, portalBase, { code: courseCode }), new Date(), bounds());
       }
 
       const results = await Promise.all(
@@ -1222,13 +1143,13 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
               length: "50",
               "search[value]": "",
             });
-            return parseAnnouncementsAjax(json, portalBase);
+            return P(portalBase).announcements(json, portalBase);
           } catch {
             return [];
           }
         }),
       );
-      const merged = filterCurrentAcademicYearAnnouncements(results.flat());
+      const merged = filterCurrentAcademicYearAnnouncements(results.flat(), new Date(), bounds());
       return merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     },
     async getMessages(): Promise<Message[]> {
@@ -1240,7 +1161,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
               `${portalBase}/modules/message/ajax_handler.php?mbox_type=inbox`,
               { start: "0", length: "50", "search[value]": "" },
             );
-            const list = parseInboxAjax(json, portalBase);
+            const list = P(portalBase).inbox(json, portalBase);
             for (const m of list) messagePortalMap.set(m.id, portalBase);
             return list;
           } catch {
@@ -1301,7 +1222,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
         const portalBase = resolvePortalBase(courseCode);
         const pageUrl = `${portalBase}/modules/work/index.php?course=${encodeURIComponent(courseCode)}`;
         const { html, url } = await authedGet(portalBase, pageUrl);
-        return filterCurrentAcademicYearAssignments(parseAssignmentsHtml(html, url, courseCode));
+        return filterCurrentAcademicYearAssignments(P(portalBase).assignments(html, url, courseCode), new Date(), bounds());
       } catch {
         return [];
       }
@@ -1340,7 +1261,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
         if (enrolled.size && !enrolled.has(a.courseCode.toUpperCase())) continue;
         if (!byId.has(a.id)) byId.set(a.id, a);
       }
-      return filterCurrentAcademicYearAssignments([...byId.values()]);
+      return filterCurrentAcademicYearAssignments([...byId.values()], new Date(), bounds());
     },
     async getAssignmentDetail(courseCode: string, assignmentId: string): Promise<AssignmentDetail> {
       const id = numericAssignmentId(assignmentId);
@@ -1354,7 +1275,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       // One page, one visit: deadline and hand-in state come from what myClass already knows
       // (calendar feed, the course's assignment list), not from loading the list page as well
       const { html, url: finalUrl } = await authedGet(portalBase, url);
-      const parsed = parseAssignmentDetailHtml(html, finalUrl);
+      const parsed = P(portalBase).assignmentDetail(html, finalUrl);
       const fullId = `${courseCode}:${id}`;
       const known = user.deadlines?.find((d) => d.id.toUpperCase() === fullId.toUpperCase());
       const detail: AssignmentDetail = {
@@ -1381,7 +1302,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       const id = numericAssignmentId(assignmentId);
       const { portalBase, url } = assignmentPageUrl(courseCode, id);
       const page = await authedGet(portalBase, url);
-      const form = parseAssignmentDetailHtml(page.html, page.url);
+      const form = P(portalBase).assignmentDetail(page.html, page.url);
       if (!form.canSubmit || !form.formAction) {
         throw new Error("This assignment does not accept submissions right now (closed, not started, or you are not enrolled).");
       }
@@ -1395,16 +1316,18 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
         throw new Error(`This assignment accepts at most ${form.maxFiles} file(s).`);
       }
       // The submission must go back to the same eClass host we scraped the form from
-      if (new URL(form.formAction).host !== hostOf(portalBase)) {
+      if (!isOnPortal(new URL(form.formAction), portalBase)) {
         throw new Error("Unexpected submission address on the eClass page.");
       }
 
+      // 4.x always takes `userfile[]`; 3.x names one-file assignments `userfile`
+      const fileField = P(portalBase).release === 3 ? (form.fileField ?? "userfile") : "userfile[]";
       const fd = new UndiciFormData();
       for (const [k, v] of Object.entries(form.hiddenFields)) fd.append(k, v);
       if (!("id" in form.hiddenFields)) fd.append("id", id);
       if (form.submissionType === "text") fd.append("submission_text", input.text ?? "");
       for (const f of input.files) {
-        fd.append("userfile[]", new Blob([new Uint8Array(f.data)], { type: f.type || "application/octet-stream" }), f.name);
+        fd.append(fileField, new Blob([new Uint8Array(f.data)], { type: f.type || "application/octet-stream" }), f.name);
       }
       fd.append("stud_comments", input.comments ?? "");
       fd.append("work_submit", "true");
@@ -1421,14 +1344,14 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       if (isLoggedOutPage(res.url, html)) throw new Error("Your eClass session expired during the upload. Please try again.");
       noteHits(portalBase, res.hops);
 
-      const after = parseAssignmentDetailHtml(html, res.url);
+      const after = P(portalBase).assignmentDetail(html, res.url);
       if (after.flashMessage?.kind === "error") return { ok: false, message: after.flashMessage.text };
       // eClass answers with the assignment page (or the course's assignment list) again, which shows
       // the hand-in: confirmed there, not by loading the list once more (one more visit to the course)
       forgetOpened(openedKey("asg", courseCode, id));
       const confirmed =
         Boolean(after.existingSubmission) ||
-        Boolean(parseAssignmentsHtml(html, res.url, courseCode).find((a) => a.id === `${courseCode}:${id}`)?.submitted);
+        Boolean(P(portalBase).assignments(html, res.url, courseCode).find((a) => a.id === `${courseCode}:${id}`)?.submitted);
       if (confirmed || after.flashMessage?.kind === "success") {
         return { ok: true, message: after.flashMessage?.text || "Submitted to eClass." };
       }
@@ -1451,8 +1374,15 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       return withOrigin("stats", () => getMyStatsNow());
     },
     async listDepartments(): Promise<DepartmentInfo[]> {
-      return UNIPI_DEPARTMENTS.map(({ id, name, nameEn, portalLabel }) => ({ id, name, nameEn, portalLabel }));
+      const own = profile.departments(user);
+      if (uni.id === "unipi" || own.length !== 1) return own;
+      // A slow portal must not hold the catalog back: the student's own department now, the rest next time
+      const list = treeDepartments(own[0]).catch(() => own);
+      return Promise.race([list, new Promise<DepartmentInfo[]>((resolve) => setTimeout(() => resolve(own), 4000).unref())]);
     },
+    facultyTree,
+    detectFaculty,
+    facultyById,
     defaultDepartmentId,
     listCatalog,
     findCatalogCourse,
@@ -1525,7 +1455,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       }
       if (!uidByBase.get(portalBase) || !target.numericId) {
         const { html } = await authedGet(portalBase, `${portalBase}/main/my_courses.php?term=`);
-        const parsed = parseMyCoursesHtml(html);
+        const parsed = P(portalBase).myCourses(html);
         if (parsed.uid) uidByBase.set(portalBase, parsed.uid);
         const refreshed = parsed.courses.find((c) => c.code === target!.code);
         if (refreshed?.numericId) target.numericId = refreshed.numericId;
@@ -1578,7 +1508,7 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
         throw new Error("Invalid file address");
       }
       // Only ever fetch files from the course's own eClass portal over https (no open proxy)
-      if (parsed.protocol !== "https:" || parsed.host !== hostOf(portalBase)) {
+      if (parsed.protocol !== "https:" || !isOnPortal(parsed, portalBase)) {
         throw new Error("This file is not on your eClass portal");
       }
       return downloadFromPortal(portalBase, parsed.toString(), decodeURIComponent(parsed.pathname.split("/").pop() || "download"));

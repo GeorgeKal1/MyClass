@@ -673,12 +673,20 @@ interface CompiledCurriculum {
   codes: Map<string, number>;
 }
 
-const compiled = new Map<string, CompiledCurriculum>();
+/** Curated curricula of one university, by department id (UniPi's is DEPARTMENT_CURRICULA). */
+export type CurriculaMap = Record<string, DepartmentCurriculum>;
 
-function compile(deptId: string): CompiledCurriculum | undefined {
+const compiledBySource = new WeakMap<CurriculaMap, Map<string, CompiledCurriculum>>();
+
+function compile(curricula: CurriculaMap, deptId: string): CompiledCurriculum | undefined {
+  let compiled = compiledBySource.get(curricula);
+  if (!compiled) {
+    compiled = new Map();
+    compiledBySource.set(curricula, compiled);
+  }
   const cached = compiled.get(deptId);
   if (cached) return cached;
-  const src = DEPARTMENT_CURRICULA[deptId];
+  const src = curricula[deptId];
   if (!src) return undefined;
   const exact = new Map<string, number>();
   const entries: CompiledCurriculum["entries"] = [];
@@ -708,15 +716,27 @@ export function curriculumSemester(
   deptId: string | undefined,
   course: { code: string; publicCode?: string; title: string },
 ): number | undefined {
+  return curriculumSemesterFrom(DEPARTMENT_CURRICULA, deptId, course);
+}
+
+/**
+ * The same lookup against any university's curated curricula: the hook through which study guides
+ * of other universities can be added later (keyed by their department ids, e.g. "main:57").
+ */
+export function curriculumSemesterFrom(
+  curricula: CurriculaMap,
+  deptId: string | undefined,
+  course: { code: string; publicCode?: string; title: string },
+): number | undefined {
   if (!deptId) return undefined;
-  const cur = compile(deptId);
+  const cur = compile(curricula, deptId);
   if (!cur) return undefined;
 
   for (const code of [course.code, course.publicCode]) {
     const hit = code ? cur.codes.get(code.toUpperCase().replace(/\s+/g, "")) : undefined;
     if (hit !== undefined) return hit;
   }
-  const rule = DEPARTMENT_CURRICULA[deptId].codeRule;
+  const rule = curricula[deptId].codeRule;
   if (rule) {
     for (const text of [course.publicCode, course.code, course.title]) {
       const hit = text ? rule(text) : undefined;

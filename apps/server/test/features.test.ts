@@ -35,7 +35,7 @@ describe("catalog faculty tree", () => {
   it("separates sub-faculties, breadcrumb ancestors and real courses", () => {
     const p = parseCatalogHtml(FACULTY_PAGE);
     expect(p.childFaculties).toEqual([
-      { fc: 44, name: "Προπτυχιακό" },
+      { fc: 44, name: "Προπτυχιακό", code: "DTDS" },
       { fc: 45, name: "Μεταπτυχιακό" },
     ]);
     expect(p.ancestorFaculties.map((f) => f.fc)).toEqual([53, 57]);

@@ -14,6 +14,9 @@ import type {
   ChatStreamEvent,
   Course,
   DepartmentInfo,
+  FacultyChoice,
+  FacultyTree,
+  UniversitySummary,
   DocNode,
   LoginRequest,
   Me,
@@ -97,6 +100,21 @@ export const api = {
   login: (payload: LoginRequest) =>
     req<{ me: Me }>("/api/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  /** The universities the login picker offers (public). */
+  universities: () => req<{ universities: UniversitySummary[] }>("/api/universities"),
+  /** One level of the faculty tree of one of the student's portals (`fc` omitted = the top level). */
+  faculties: (portal?: string, fc?: number) => {
+    const params = new URLSearchParams();
+    if (portal) params.set("portal", portal);
+    if (fc !== undefined) params.set("fc", String(fc));
+    const qs = params.toString();
+    return req<{
+      tree: FacultyTree;
+      portals: Array<{ id: string; label: string }>;
+      /** At the top level: the department the username names, if any. */
+      suggested?: Omit<FacultyChoice, "universityId">;
+    }>(`/api/faculties${qs ? `?${qs}` : ""}`);
+  },
   deleteAccount: () => req<{ ok: boolean }>("/api/auth/account", { method: "DELETE" }),
   patchSettings: (patch: SettingsPatch) =>
     req<{ me: Me }>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),

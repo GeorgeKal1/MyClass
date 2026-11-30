@@ -1,6 +1,6 @@
 {
   "name": "@myclass/server",
-  "version": "4.3.2",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "probe": "tsx scripts/probe.ts",
+    "probe:universities": "tsx scripts/probe-universities.ts",
     "migrate:supabase": "tsx scripts/migrate-to-supabase.ts"
   },
   "dependencies": {

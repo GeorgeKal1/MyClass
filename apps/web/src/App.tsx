@@ -78,6 +78,15 @@ import { StatsView } from "./stats";
 import { StudyButton } from "./study";
 import { aiReadable, DocumentViewer, type DocTab } from "./docviewer";
 import { rubberBand } from "./gestures";
+import {
+  DepartmentStep,
+  departmentSkipped,
+  rememberedUniversity,
+  rememberUniversity,
+  setDepartmentSkipped,
+  UniversityPicker,
+  useUniversities,
+} from "./university";
 import { InstallAppPrompt, isInstalledApp, promptInstall, useCanInstall } from "./install";
 
 type Tab = "home" | "courses" | "inbox" | "assistant" | "stats" | "settings";
@@ -250,6 +259,8 @@ function pathForRoute(r: Route): string {
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [booting, setBooting] = useState(true);
+  // Signed in, but the sign-in page still has to ask for their department
+  const [pendingMe, setPendingMe] = useState<Me | null>(null);
   // Fallback theme & language before login
   const [guestTheme, setGuestTheme] = useState<ThemePref>("dark");
   const [guestLang, setGuestLang] = useState<Lang>("el");
@@ -298,7 +309,10 @@ export function App() {
     void (async () => {
       try {
         const mRes = await api.me();
-        if (!cancelled) setMe(mRes.me);
+        if (!cancelled) {
+          if (mRes.me?.needsDepartment && !departmentSkipped()) setPendingMe(mRes.me);
+          else setMe(mRes.me);
+        }
       } catch {
         /* server might still be starting */
       } finally {
@@ -332,9 +346,12 @@ export function App() {
           theme={theme}
           onToggleLang={() => setGuestLang((l) => (l === "el" ? "en" : "el"))}
           onToggleTheme={() => setGuestTheme((th) => (th === "dark" ? "light" : "dark"))}
+          pendingMe={pendingMe}
+          onNeedsDepartment={setPendingMe}
           onLoggedIn={(loggedInMe) => {
             // Signing in lands on Home, unless the sign-in interrupted a link to a course
             if (!routeFromLocation().course) window.history.replaceState(null, "", "/");
+            setPendingMe(null);
             setMe(loggedInMe);
           }}
         />
@@ -1720,21 +1737,37 @@ function LoginScreen({
   theme,
   onToggleLang,
   onToggleTheme,
+  pendingMe,
+  onNeedsDepartment,
   onLoggedIn,
 }: {
   lang: Lang;
   theme: ThemePref;
   onToggleLang: () => void;
   onToggleTheme: () => void;
+  /** Signed in at a university whose usernames don't say the department: the second step asks for it. */
+  pendingMe: Me | null;
+  onNeedsDepartment: (me: Me) => void;
   onLoggedIn: (me: Me) => void;
 }) {
   const tr = (k: DictKey) => t(lang, k);
+  const { universities, failed: universitiesFailed, retry: retryUniversities } = useUniversities();
+  // The last university signed in to on this device
+  const [universityId, setUniversityId] = useState<string | null>(() => rememberedUniversity());
+  const [universityMissing, setUniversityMissing] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [badCredentials, setBadCredentials] = useState(false);
+
+  // A remembered university that is no longer offered (or cannot sign in now) is dropped
+  useEffect(() => {
+    if (!universities || !universityId) return;
+    const u = universities.find((x) => x.id === universityId);
+    if (!u || u.unsupportedReason) setUniversityId(null);
+  }, [universities, universityId]);
   const passwordRef = useRef<HTMLInputElement>(null);
   /** Wrong password: shake the field (it also turns red). Restarts on every wrong attempt. */
   const shakePassword = () => {
@@ -1750,14 +1783,48 @@ function LoginScreen({
     e.preventDefault();
     setError(null);
     setBadCredentials(false);
+    // Only a university the student can see in the field: while the list has not loaded, a
+    // remembered one would be signed in to without them knowing which
+    const chosen = universities?.find((u) => u.id === universityId);
+    if (!universities) {
+      setUniversityMissing(true);
+      // A failed load already says so under the field
+      if (!universitiesFailed) setError(tr("universityLoadFailed"));
+      retryUniversities();
+      return;
+    }
+    if (!universityId || !chosen) {
+      setUniversityMissing(true);
+      setError(tr("universityRequired"));
+      return;
+    }
     setLoading(true);
     try {
-      const res = await api.login({ username: username.trim(), password, remember });
-      onLoggedIn(res.me);
+      const res = await api.login({ universityId, username: username.trim(), password, remember });
+      rememberUniversity(universityId);
+      setDepartmentSkipped(false);
+      if (res.me.needsDepartment) {
+        setPassword("");
+        onNeedsDepartment(res.me);
+      } else {
+        onLoggedIn(res.me);
+      }
     } catch (err) {
       const unreachable = err instanceof ServerUnavailableError;
-      setError(unreachable ? tr("serverUnreachable") : (err as Error).message);
-      if (!unreachable) {
+      const code = err instanceof ApiError ? err.code : undefined;
+      // Refusals the student has to deal with at their university: no shake, the reason in their language
+      const refusal =
+        code === "sso_consent" ? tr("loginConsent") : code === "sso_second_factor" ? tr("loginSecondFactor") : code === "sso_captcha" ? tr("loginCaptcha") : null;
+      setError(
+        unreachable
+          ? tr("serverUnreachable")
+          : (refusal ??
+              (code === "bad_credentials"
+                ? // Name the university: a username from another university is the usual cause
+                  `${tr("loginBadCredentials")} (${lang === "el" ? chosen.name : chosen.nameEn})`
+                : (err as Error).message)),
+      );
+      if (!unreachable && !refusal) {
         setBadCredentials(true);
         shakePassword();
       }
@@ -1794,12 +1861,41 @@ function LoginScreen({
         </div>
       </div>
 
-      <div className="relative flex-1 flex items-center">
+      {pendingMe && (
+        <div className="relative flex-1 flex items-center">
+          <DepartmentStep
+            lang={lang}
+            me={pendingMe}
+            onChosen={onLoggedIn}
+            onLater={() => {
+              setDepartmentSkipped(true);
+              onLoggedIn(pendingMe);
+            }}
+          />
+        </div>
+      )}
+
+      <div className="relative flex-1 flex items-center" hidden={Boolean(pendingMe)}>
         <div className="max-w-md w-full mx-auto my-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8">
           <h1 className="text-xl font-semibold tracking-tight">{tr("loginTitle")}</h1>
           <p className="text-sm text-[var(--muted)] mt-1">{tr("loginSubtitle")}</p>
 
           <form onSubmit={handleSubmit} className="space-y-4 mt-6">
+            <UniversityPicker
+              lang={lang}
+              universities={universities ?? []}
+              value={universityId}
+              invalid={universityMissing}
+              failed={universitiesFailed}
+              onRetry={retryUniversities}
+              onChange={(id) => {
+                setUniversityId(id);
+                setUniversityMissing(false);
+                setError(null);
+              }}
+            />
+            {universitiesFailed && <p className="-mt-2 text-xs text-[var(--danger)]">{tr("universityLoadFailed")}</p>}
+
             <div>
               <label htmlFor="login-username" className="block text-xs font-medium mb-1.5">
                 {tr("usernameLabel")}
