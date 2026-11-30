@@ -88,8 +88,9 @@ const app = new Hono<{ Variables: Variables }>();
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  // Amulya and Synonym: Fontshare's stylesheet and the font files it points to
+  "style-src 'self' 'unsafe-inline' https://api.fontshare.com",
+  "font-src 'self' https://cdn.fontshare.com data:",
   "img-src 'self' data: blob: https:",
   // File previews: the file is fetched, then shown from a blob: address in a frame / player
   "frame-src 'self' blob:",

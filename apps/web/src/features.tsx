@@ -393,8 +393,8 @@ export function DeadlineCalendar({
           <>
             {pastOpen.length > 0 && (
               <div className="pb-2 mb-1 border-b border-[var(--border)]">
-                <div className="flex items-center justify-between gap-2 mb-1 max-[340px]:flex-wrap">
-                  <h3 className="text-xs font-semibold text-[var(--danger)]">{el ? "Εκπρόθεσμα / Προς έλεγχο" : "Overdue / To check"}</h3>
+                <div className="flex items-center justify-between gap-2 mb-1 max-md:flex-wrap">
+                  <h3 className="max-md:flex-1 text-xs font-semibold text-[var(--danger)]">{el ? "Εκπρόθεσμα / Προς έλεγχο" : "Overdue / To check"}</h3>
                   {checkButton}
                 </div>
                 <p className="text-xs text-[var(--muted)] mb-1 measure">

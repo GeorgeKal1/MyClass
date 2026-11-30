@@ -6,6 +6,9 @@ import "./index.css";
 
 settlePageAfterKeyboard();
 
+// The fonts apply when they arrive; until then (or if they never do) the text shows in the next font
+document.getElementById("fontshare")?.setAttribute("rel", "stylesheet");
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

@@ -17,9 +17,13 @@
     <link rel="preload" href="/fonts/commissioner-greek.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preconnect" href="https://api.fontshare.com" />
     <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
+    <!-- Only fetched here; main.tsx turns it into a stylesheet. A stylesheet in the page holds back the whole
+         app until it arrives, so with Fontshare slow or down nothing would start -->
     <link
+      id="fontshare"
       href="https://api.fontshare.com/v2/css?f[]=amulya@500,700&f[]=synonym@400,500,600&display=swap"
-      rel="stylesheet"
+      rel="preload"
+      as="style"
     />
     <title>myClass</title>
   </head>
