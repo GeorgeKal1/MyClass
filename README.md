@@ -203,7 +203,7 @@ Set these environment variables on the host (the server prints a warning at star
 
 1. Open `myClass` on your phone browser (**Chrome** on Android or **Safari** on iOS 16.4+).
 2. Add it to your home screen:
-   - **iOS (Safari)**: Tap **Share** → **Add to Home Screen** (`Προσθήκη στην Οθόνη Αφετηρίας`).
+   - **iOS (Safari)**: Open the menu next to the address bar (iOS 27: **Page Menu** on its left, iOS 26: **More** `•••`, older: skip this), tap **Share** (`Κοινή χρήση`) → **Add to Home Screen** (`Προσθήκη στην οθόνη Αφετηρίας`), leave **Open as Web App** on and tap **Add**. The app shows these steps for your version under **Show me how** (`Δες τα βήματα`). It cannot be done from inside another app's browser (Instagram, Messenger…).
    - **Android (Chrome)**: Tap the menu (`⋮`) → **Add to Home screen / Install app**.
 3. Open `myClass` from your home screen, go to **Settings → Notifications**, and tap **Turn on** (`Ενεργοποίηση`).
 

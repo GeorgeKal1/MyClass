@@ -87,7 +87,8 @@ import {
   UniversityPicker,
   useUniversities,
 } from "./university";
-import { InstallAppPrompt, isInstalledApp, promptInstall, useCanInstall } from "./install";
+import { InstallAppPrompt, IosInstallSheet, isInstalledApp, promptInstall, useCanInstall } from "./install";
+import { isIos } from "./ios";
 
 type Tab = "home" | "courses" | "inbox" | "assistant" | "stats" | "settings";
 const TAB_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "stats", "settings"];
@@ -937,7 +938,7 @@ function Workspace({
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[var(--bg)] text-[var(--text)]">
       {/* Desktop sidebar: brand + quick actions on top, navigation, account at the bottom */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] px-3 py-4 select-none z-30">
+      <aside className="hidden md:flex md:w-[calc(15rem+env(safe-area-inset-left))] md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-3 py-4 select-none z-30 [@media(max-height:520px)]:overflow-y-auto">
         <div className="flex items-center justify-between gap-2 px-1.5 mb-5">
           <button
             onClick={() => navigateTab("home")}
@@ -1047,9 +1048,9 @@ function Workspace({
       </aside>
 
       {/* Main Content Wrapper */}
-      <div className="flex-1 min-w-0 md:pl-60 flex flex-col min-h-screen pb-24 md:pb-0">
+      <div className="flex-1 min-w-0 md:pl-[calc(15rem+env(safe-area-inset-left))] md:pr-[env(safe-area-inset-right)] flex flex-col min-h-screen pb-[calc(6rem+max(0px,env(safe-area-inset-bottom)-0.45rem))] md:pb-0">
         {/* Phone top bar (desktop has everything in the sidebar) */}
-        <header className="md:hidden sticky top-0 z-20 backdrop-blur-md bg-[var(--bg)]/85 border-b border-[var(--border)] px-4 py-2.5 flex items-center justify-between gap-3">
+        <header className="md:hidden sticky top-0 z-20 backdrop-blur-md bg-[var(--bg)]/85 border-b border-[var(--border)] px-4 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             {activeCourse ? (
               <button
@@ -1088,7 +1089,7 @@ function Workspace({
 
         {/* Toast banner */}
         {toast && (
-          <div className="enter fixed bottom-24 md:bottom-6 right-4 md:right-6 z-[80] px-4 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] shadow-lg shadow-black/10 text-xs font-medium flex items-center gap-2">
+          <div className="enter fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] md:bottom-6 right-4 md:right-6 z-[80] px-4 py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] shadow-lg shadow-black/10 text-xs font-medium flex items-center gap-2">
             <span>{toast}</span>
             <button onClick={() => setToast(null)} className="text-[var(--muted)] hover:text-[var(--text)]">
               <X className="w-3.5 h-3.5" />
@@ -1432,7 +1433,7 @@ function CommandPalette({
 
   return createPortal(
     <div
-      className="overlay-in fixed inset-0 z-[95] bg-black/50 flex items-start justify-center p-3 sm:pt-[12vh]"
+      className="overlay-in fixed inset-0 z-[95] bg-black/50 flex items-start justify-center p-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-[12vh]"
       onClick={(e) => e.target === e.currentTarget && onClose()}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
@@ -1556,7 +1557,7 @@ function NotificationsBell({
   };
 
   return (
-    <div className="relative" ref={ref}>
+    <div className={placement === "header" ? "md:relative" : "relative"} ref={ref}>
       <IconButton label={tr("notificationsBell")} onClick={() => setOpen((o) => !o)} active={open}>
         <Bell className="w-4 h-4" />
         {unread > 0 && (
@@ -1568,8 +1569,8 @@ function NotificationsBell({
 
       {open && (
         <div
-          className={`enter absolute mt-2 w-80 sm:w-96 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg shadow-black/10 p-3 z-50 ${
-            placement === "sidebar" ? "left-0 origin-top-left" : "right-0 origin-top-right"
+          className={`enter absolute mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg shadow-black/10 p-3 z-50 ${
+            placement === "sidebar" ? "w-80 sm:w-96 left-0 origin-top-left" : "top-full left-3 right-3 sm:left-auto sm:w-96 origin-top-right"
           }`}
         >
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-[var(--border)]">
@@ -1586,7 +1587,7 @@ function NotificationsBell({
               </button>
             )}
           </div>
-          <div className="max-h-96 overflow-y-auto space-y-1.5">
+          <div className="scroll-inside max-h-96 overflow-y-auto space-y-1.5">
             {notifications.length === 0 ? (
               <div className="text-sm text-[var(--muted)] py-6 text-center">{tr("noItems")}</div>
             ) : (
@@ -1603,7 +1604,7 @@ function NotificationsBell({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium leading-snug">{n.title}</span>
+                    <span className="wrap-any text-sm font-medium leading-snug">{n.title}</span>
                     <button
                       title={lang === "el" ? "Απόρριψη" : "Dismiss"}
                       onClick={(e) => {
@@ -1615,7 +1616,7 @@ function NotificationsBell({
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="text-xs text-[var(--muted)] line-clamp-2 mt-0.5">{n.body}</div>
+                  <div className="wrap-any text-xs text-[var(--muted)] line-clamp-2 mt-0.5">{n.body}</div>
                 </div>
               ))
             )}
@@ -1837,7 +1838,7 @@ function LoginScreen({
     "w-full px-3.5 py-2.5 rounded-xl text-sm border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]";
 
   return (
-    <div className="relative isolate min-h-screen flex flex-col bg-[var(--bg)] text-[var(--text)] px-4 py-5 overflow-hidden">
+    <div className="relative isolate min-h-screen flex flex-col bg-[var(--bg)] text-[var(--text)] px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1.25rem+env(safe-area-inset-bottom))] overflow-hidden">
       <FloatingIcons />
       <div className="relative max-w-md w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -2046,7 +2047,7 @@ function HomeView({
   const annRef = useRef<HTMLElement>(null);
 
   const chip =
-    "shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 min-h-10 px-3.5 rounded-full text-sm font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer tabular-nums";
+    "max-md:max-w-full md:shrink-0 md:whitespace-nowrap inline-flex items-center gap-1.5 min-h-10 px-3.5 max-md:py-1.5 max-md:text-left rounded-full text-sm font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer tabular-nums";
 
   return (
     <div className="space-y-6">
@@ -2139,13 +2140,20 @@ function HomeView({
         </button>
         <button type="button" onClick={() => scrollTo(calendarRef)} className={chip}>
           <Clock className="w-4 h-4 text-[var(--warn)]" aria-hidden />
-          {dueThisWeek.length} {el ? (dueThisWeek.length === 1 ? "προθεσμία αυτή την εβδομάδα" : "προθεσμίες αυτή την εβδομάδα") : "due this week"}
-          {openThisWeek < dueThisWeek.length && (
-            <span className="ml-1 text-[var(--muted)] font-normal">
-              · {dueThisWeek.length - openThisWeek}{" "}
-              {el ? (dueThisWeek.length - openThisWeek === 1 ? "παραδόθηκε" : "παραδόθηκαν") : "handed in"}
+          {/* One piece of text on phones, so it wraps inside the chip when it is wider than the screen:
+              it may break at the zero-width space, and the gap stays on the first line */}
+          <span className="md:contents max-md:leading-snug">
+            <span className="md:contents max-md:pr-2.5">
+              {dueThisWeek.length} {el ? (dueThisWeek.length === 1 ? "προθεσμία αυτή την εβδομάδα" : "προθεσμίες αυτή την εβδομάδα") : "due this week"}
+              {"\u200b"}
             </span>
-          )}
+            {openThisWeek < dueThisWeek.length && (
+              <span className="ml-1 max-md:ml-0 max-md:whitespace-nowrap text-[var(--muted)] font-normal">
+                · {dueThisWeek.length - openThisWeek}{" "}
+                {el ? (dueThisWeek.length - openThisWeek === 1 ? "παραδόθηκε" : "παραδόθηκαν") : "handed in"}
+              </span>
+            )}
+          </span>
         </button>
         <button type="button" onClick={onOpenAssistant} className={chip}>
           <AiBot className="w-4 h-4 text-[var(--muted)]" />
@@ -2204,6 +2212,7 @@ function HomeView({
             </h2>
             {announcements.length > 0 && (
               <Segmented
+                stretch="fit"
                 value={annFilter}
                 onChange={setAnnFilter}
                 options={[
@@ -3866,7 +3875,7 @@ function CourseDetailView({
                     </a>
                   )}
                 </div>
-                <h3 className="text-sm font-semibold">{a.title}</h3>
+                <h3 className="wrap-any text-sm font-semibold">{a.title}</h3>
                 <TriageTag lang={lang} triage={triage[a.id]} />
                 <div
                   className="rich-text text-sm text-[var(--text)]/90"
@@ -4043,7 +4052,7 @@ function CourseDetailView({
                   className="w-full text-left p-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]/50 transition-colors flex items-center justify-between gap-4 cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold leading-snug">{asg.title}</div>
+                    <div className="wrap-any text-sm font-semibold leading-snug">{asg.title}</div>
                     {asg.deadline && (
                       <div className="text-xs text-[var(--muted)] mt-1">
                         {new Date(asg.deadline).toLocaleString(lang === "el" ? "el-GR" : "en-GB", {
@@ -4678,11 +4687,11 @@ function AssistantView({
       className={`flex flex-col ${
         compact
           ? "h-full"
-          : "h-[calc(100dvh-10.5rem)] md:h-[calc(100vh-2.5rem)] max-w-4xl mx-auto w-full"
+          : "chat-page max-w-4xl mx-auto w-full"
       }`}
     >
       {/* Messages area */}
-      <div className="flex-1 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-4 space-y-3 sm:space-y-4">
+      <div className="scroll-inside flex-1 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-4 space-y-3 sm:space-y-4">
         {messages.length === 0 && (
           <div className="py-3 sm:py-6 text-center space-y-3 sm:space-y-4">
             <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center mx-auto">
@@ -4712,7 +4721,7 @@ function AssistantView({
             className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
           >
             <div
-              className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+              className={`wrap-any max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
                 m.role === "user"
                   ? "bg-[var(--accent)] text-[var(--on-accent)] font-medium"
                   : "bg-[var(--surface-2)] text-[var(--text)]"
@@ -4886,6 +4895,7 @@ function SettingsView({
   const tr = (k: DictKey) => t(lang, k);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [iosSteps, setIosSteps] = useState(false);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -4925,20 +4935,21 @@ function SettingsView({
         if (mRes.me) onUpdatedMe(mRes.me);
         return;
       }
+      if (res.reason === "ios-homescreen") {
+        setIosSteps(true);
+        return;
+      }
       showToast(
-        res.reason === "ios-homescreen"
+        res.reason === "denied"
           ? lang === "el"
-            ? "Στο iPhone: Κοινοποίηση → Προσθήκη στην οθόνη αφετηρίας, και άνοιξε το myClass από εκεί."
-            : "On iPhone: Share → Add to Home Screen, then open myClass from there."
-          : res.reason === "denied"
-            ? lang === "el"
-              ? "Οι ειδοποιήσεις είναι μπλοκαρισμένες στον browser."
-              : "Notifications are blocked in your browser."
-            : lang === "el"
-              ? "Δεν ήταν δυνατή η ενεργοποίηση."
-              : "Couldn't turn on notifications.",
+            ? "Οι ειδοποιήσεις είναι μπλοκαρισμένες στον browser."
+            : "Notifications are blocked in your browser."
+          : lang === "el"
+            ? "Δεν ήταν δυνατή η ενεργοποίηση."
+            : "Couldn't turn on notifications.",
       );
     });
+  const closeIosSteps = useCallback(() => setIosSteps(false), []);
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-4">
@@ -5146,7 +5157,14 @@ function SettingsView({
         </SettingsRow>
       </SettingsGroup>
 
-      <HomeScreenCalendarSettings me={me} lang={lang} onUpdatedMe={onUpdatedMe} showToast={showToast} />
+      <HomeScreenCalendarSettings
+        me={me}
+        lang={lang}
+        onUpdatedMe={onUpdatedMe}
+        showToast={showToast}
+        onShowIosSteps={() => setIosSteps(true)}
+      />
+      {iosSteps && <IosInstallSheet lang={lang} onClose={closeIosSteps} />}
 
       <SettingsGroup title={tr("aiSection")}>
         <div className="px-4 py-3.5 space-y-3">
@@ -5250,11 +5268,14 @@ function HomeScreenCalendarSettings({
   lang,
   onUpdatedMe,
   showToast,
+  onShowIosSteps,
 }: {
   me: Me;
   lang: Lang;
   onUpdatedMe: (m: Me) => void;
   showToast: (m: string) => void;
+  /** iPhone: opens the steps for adding myClass to the Home Screen. */
+  onShowIosSteps: () => void;
 }) {
   const el = lang === "el";
   const [busy, setBusy] = useState(false);
@@ -5263,7 +5284,7 @@ function HomeScreenCalendarSettings({
   const ua = navigator.userAgent;
   const isWindows = /Windows/.test(ua);
   const isApple = /iPhone|iPad|iPod|Macintosh/.test(ua);
-  const isIos = /iPhone|iPad|iPod/.test(ua);
+  const ios = isIos();
   const isAndroid = /Android/.test(ua);
   const feed = me.calendarFeedUrl;
   const webcal = feed?.replace(/^https?:\/\//, "webcal://");
@@ -5285,7 +5306,7 @@ function HomeScreenCalendarSettings({
 
   return (
     <SettingsGroup title={el ? "Προθεσμίες στην αρχική οθόνη" : "Deadlines on your home screen"}>
-      {!installed && (canInstall || isIos || isAndroid) && (
+      {!installed && (canInstall || ios || isAndroid) && (
         <SettingsRow
           label={el ? "Εγκατάσταση εφαρμογής" : "Install the app"}
           hint={
@@ -5293,10 +5314,10 @@ function HomeScreenCalendarSettings({
               ? el
                 ? "Το myClass ως εφαρμογή, με εικονίδιο και συντομεύσεις."
                 : "myClass as an app, with an icon and shortcuts."
-              : isIos
+              : ios
                 ? el
-                  ? "Πάτα Κοινοποίηση → «Προσθήκη στην οθόνη Αφετηρίας». Στο iPhone οι ειδοποιήσεις δουλεύουν μόνο έτσι."
-                  : "Tap Share → “Add to Home Screen”. On iPhone, alerts only work this way."
+                  ? "Γίνεται από το μενού του Safari. Στο iPhone οι ειδοποιήσεις δουλεύουν μόνο έτσι."
+                  : "Done from Safari's menu. On iPhone, alerts only work this way."
                 : el
                   ? "Από το μενού του browser διάλεξε «Εγκατάσταση εφαρμογής» ή «Προσθήκη στην αρχική οθόνη»."
                   : "From the browser menu choose “Install app” or “Add to Home screen”."
@@ -5308,6 +5329,14 @@ function HomeScreenCalendarSettings({
               className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--on-accent)] cursor-pointer"
             >
               {el ? "Εγκατάσταση" : "Install"}
+            </button>
+          )}
+          {!canInstall && ios && (
+            <button
+              onClick={onShowIosSteps}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--on-accent)] cursor-pointer"
+            >
+              {el ? "Δες τα βήματα" : "Show me how"}
             </button>
           )}
         </SettingsRow>
@@ -5492,10 +5521,13 @@ function Segmented<T extends string>({
   options: Array<{ value: T; label: string; icon?: React.ReactNode }>;
   onChange: (v: T) => void;
   disabled?: boolean;
-  /** Full width always, or (`"mobile"`) only on phones, where it sits under its label. */
-  stretch?: boolean | "mobile";
+  /**
+   * Full width always, or (`"mobile"`) only on phones, where it sits under its label. `"fit"`: its own
+   * width, but on a phone never wider than the screen (the labels wrap, then it scrolls).
+   */
+  stretch?: boolean | "mobile" | "fit";
 }) {
-  const wide = stretch === true ? "flex w-full" : stretch === "mobile" ? "flex w-full sm:inline-flex sm:w-auto" : "inline-flex";
+  const wide = stretch === true ? "flex w-full" : stretch === "mobile" ? "flex w-full sm:inline-flex sm:w-auto" : stretch === "fit" ? "inline-flex max-md:max-w-full max-md:overflow-x-auto max-md:[scrollbar-width:none]" : "inline-flex";
   const grow = stretch === true ? "flex-1" : stretch === "mobile" ? "flex-1 sm:flex-none" : "";
   return (
     <div role="radiogroup" className={`${wide} rounded-xl bg-[var(--surface-2)] p-1 gap-0.5`}>
@@ -5508,7 +5540,7 @@ function Segmented<T extends string>({
           disabled={disabled}
           onClick={() => value !== o.value && onChange(o.value)}
           className={`${grow} inline-flex items-center justify-center gap-1.5 min-h-10 min-w-10 px-3 py-1 rounded-lg text-sm font-medium leading-tight text-center ${
-            stretch ? "sm:whitespace-nowrap" : "whitespace-nowrap"
+            stretch === "fit" ? "whitespace-nowrap max-md:whitespace-normal" : stretch ? "sm:whitespace-nowrap" : "whitespace-nowrap"
           } transition-colors cursor-pointer disabled:cursor-default ${
             value === o.value
               ? "bg-[var(--pill)] text-[var(--text)] shadow-sm"

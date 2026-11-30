@@ -393,7 +393,7 @@ export function DeadlineCalendar({
           <>
             {pastOpen.length > 0 && (
               <div className="pb-2 mb-1 border-b border-[var(--border)]">
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center justify-between gap-2 mb-1 max-[340px]:flex-wrap">
                   <h3 className="text-xs font-semibold text-[var(--danger)]">{el ? "Εκπρόθεσμα / Προς έλεγχο" : "Overdue / To check"}</h3>
                   {checkButton}
                 </div>
@@ -407,7 +407,7 @@ export function DeadlineCalendar({
                 ))}
               </div>
             )}
-            <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center justify-between gap-2 mb-1 max-[340px]:flex-wrap">
               <h3 className="text-xs font-semibold text-[var(--muted)] capitalize truncate">
                 {selectedLabel ?? (el ? "Επόμενες προθεσμίες" : "Coming up")}
               </h3>

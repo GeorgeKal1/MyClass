@@ -141,6 +141,75 @@ body {
     text-rendering: optimizeLegibility;
   }
 }
+/* Phones: long words (links, file names) and code from eClass wrap or scroll in their own box, so
+   they never make the page itself wider than the screen */
+@media (max-width: 767px) {
+  .wrap-any {
+    overflow-wrap: anywhere;
+  }
+  .rich-text pre {
+    overflow-x: auto;
+  }
+}
+
+/* The assistant's page is exactly as tall as the room between the phone's top and bottom bars:
+   top bar (3.75rem + its 1px line), the page's own padding (2rem) and the room for the bottom bar */
+.chat-page {
+  height: calc(
+    100dvh - 3.75rem - 1px - env(safe-area-inset-top) - 2rem - 6rem -
+      max(0px, env(safe-area-inset-bottom) - 0.45rem)
+  );
+}
+@media (min-width: 768px) {
+  .chat-page {
+    height: calc(100vh - 2.5rem);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* iPhone and iPad only (no other browser has -webkit-touch-callout)   */
+/* ------------------------------------------------------------------ */
+@supports (-webkit-touch-callout: none) {
+  html {
+    background-color: var(--bg);
+    /* No rubber band past the top or bottom of the page */
+    overscroll-behavior: none;
+    /* Pan and pinch, but a double tap on a button does not zoom */
+    touch-action: manipulation;
+  }
+  /* Nothing can be dragged in from the side. `clip`, unlike `hidden`, makes no scroll area */
+  body {
+    overflow-x: hidden;
+  }
+  #root,
+  main {
+    overflow-x: clip;
+  }
+  /* 100vh is the screen without Safari's bars, so every page was taller than what you can see */
+  .min-h-screen {
+    min-height: 100svh;
+  }
+  @media (min-width: 768px) {
+    .chat-page {
+      height: calc(100dvh - 2.5rem);
+    }
+  }
+  /* Safari zooms the whole page into a field with text under 16px and leaves it zoomed: from then
+     on the page can be dragged sideways and down past its edges */
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 0.9375rem);
+  }
+  /* While a window is open the page behind it stays put */
+  html:has([aria-modal="true"]) body {
+    overflow: hidden;
+  }
+  .scroll-inside {
+    overscroll-behavior: contain;
+  }
+}
+
 /* All-caps course titles from eClass need more air between letters than mixed case */
 .caps-title {
   letter-spacing: 0.03em;
