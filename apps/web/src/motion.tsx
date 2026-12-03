@@ -124,7 +124,7 @@ export function FloatingIcons({ variant = "full" }: { variant?: "full" | "small"
 /* Navigation icons: a small one-off move when a tab is opened         */
 /* ------------------------------------------------------------------ */
 
-export type NavAnim = "home" | "courses" | "inbox" | "assistant" | "stats";
+export type NavAnim = "home" | "courses" | "inbox" | "assistant" | "notes" | "stats";
 
 const NAV_KEYFRAMES: Record<NavAnim, { frames: Keyframe[]; origin: string; duration: number }> = {
   // The house hops
@@ -150,6 +150,12 @@ const NAV_KEYFRAMES: Record<NavAnim, { frames: Keyframe[]; origin: string; durat
     frames: [{ transform: "rotate(0) scale(1)" }, { transform: "rotate(-12deg) scale(1.12)" }, { transform: "rotate(6deg) scale(1.05)" }, { transform: "rotate(0) scale(1)" }],
     origin: "50% 60%",
     duration: 460,
+  },
+  // The pen writes a stroke: tips back, then forward, and rests
+  notes: {
+    frames: [0, -14, 8, 0].map((deg) => ({ transform: `rotate(${deg}deg)` })),
+    origin: "20% 80%",
+    duration: 480,
   },
   // The bars grow from the baseline
   stats: {

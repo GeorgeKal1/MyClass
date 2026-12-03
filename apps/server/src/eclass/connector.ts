@@ -13,6 +13,8 @@ import type {
   FacultyChoice,
   FacultyTree,
   Message,
+  MessageRecipient,
+  MessageSendResult,
   MyStats,
   PortalWarning,
   SubmissionResult,
@@ -28,8 +30,13 @@ import {
   parseCalendarDeadlines,
   parseCourseTools,
   parseFacultyList,
+  parseFlashMessage,
   parseMessageBodyHtml,
+  parseMessageForm,
+  parseMessageRecipientsJson,
   parseMobileCoursesXml,
+  plainTextToMessageHtml,
+  type MessageForm,
   isFirewallBlock,
   isLoggedOutPage,
   type DataTablesResponse,
@@ -55,6 +62,14 @@ export interface SubmissionInput {
 }
 
 /** Joining a course that asks for its registration code: none given ("required") or a wrong one. */
+/** A message eClass will not take as written (no recipient, someone not offered, Messages off): the student can fix it. */
+export class MessageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MessageError";
+  }
+}
+
 export class CoursePasswordError extends Error {
   constructor(
     readonly reason: "required" | "wrong",
@@ -78,6 +93,16 @@ export interface EclassConnector {
   getDeadlines(): Promise<Assignment[]>;
   getMessages(): Promise<Message[]>;
   getMessage(id: string): Promise<Message | null>;
+  /**
+   * Who the student may write to in a course, as eClass offers it. Read from the compose page opened
+   * outside the course and `load_recipients.php` (no course visit); a portal without them falls back
+   * to the course's own compose page (a visit to the course's Messages, the student's own).
+   */
+  messageRecipients(courseCode: string): Promise<MessageRecipient[]>;
+  /** Sends a new message to people of one course through eClass (the student pressed Send). */
+  sendMessage(input: { courseCode: string; recipients: string[]; subject: string; text: string; mailing: boolean }): Promise<MessageSendResult>;
+  /** Answers a message of the inbox through its own reply box on eClass: to its sender, "Re:" subject. */
+  replyToMessage(id: string, input: { text: string; mailing: boolean }): Promise<MessageSendResult>;
   listDocuments(courseCode: string, dir?: string): Promise<DocNode[]>;
   /**
    * Every file of a course with its folder, for the AI file search. Folders listed in the last hours
@@ -509,6 +534,96 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
     } catch {
       return { aaData: [] };
     }
+  };
+
+  /* ---- Writing messages ---- */
+
+  interface ComposeForm {
+    portalBase: string;
+    pageUrl: string;
+    form: MessageForm;
+    /** The course as the compose page outside a course names it (posted in the form, not the address). */
+    courseField?: string;
+  }
+
+  /**
+   * The compose form for a course's message. First the one eClass shows outside any course
+   * (`index.php?upload=1&type=cm`, with a menu of the courses that take messages): neither it nor
+   * `load_recipients.php` nor `message_submit.php` without `?course=` counts as a course visit. A
+   * portal without that menu (older releases) gets the course's own compose page instead.
+   */
+  const courseMessageForm = async (courseCode: string): Promise<ComposeForm> => {
+    const portalBase = resolvePortalBase(courseCode);
+    const central = await authedGet(portalBase, `${portalBase}/modules/message/index.php?upload=1&type=cm`);
+    const form = parseMessageForm(central.html, central.url);
+    if (form?.courses.length) {
+      const course = form.courses.find((c) => c.code.toUpperCase() === courseCode.toUpperCase());
+      if (!course) throw new MessageError("This course does not take messages on eClass (its Messages tool is off), or you are not enrolled in it.");
+      return { portalBase, pageUrl: central.url, form, courseField: course.code };
+    }
+    const page = await authedGet(portalBase, `${portalBase}/modules/message/index.php?course=${encodeURIComponent(courseCode)}&upload=1&type=cm`);
+    const own = parseMessageForm(page.html, page.url);
+    if (!own) throw new MessageError("This course does not take messages on eClass (its Messages tool is off).");
+    return { portalBase, pageUrl: page.url, form: own };
+  };
+
+  /** Who the compose form lets the student write to: `load_recipients.php` for the menu outside a course, else its own list. */
+  const recipientsOf = async (c: ComposeForm): Promise<MessageRecipient[]> => {
+    if (!c.courseField) return c.form.recipients.map(({ id, name, group }) => ({ id, name, ...(group ? { group } : {}) }));
+    const res = await withSession(c.portalBase, async (http) => {
+      const r = await http.request(`${c.portalBase}/modules/message/load_recipients.php`, {
+        method: "POST",
+        form: { course: c.courseField! },
+        headers: { "X-Requested-With": "XMLHttpRequest", Referer: c.pageUrl },
+      });
+      return { url: r.url, html: await r.text(), status: r.status, hops: r.hops };
+    });
+    const list = parseMessageRecipientsJson(res.html);
+    if (!list) throw new MessageError("eClass did not say who you can write to in this course. Try again later.");
+    return list;
+  };
+
+  /** Posts a message form back to eClass and reads its answer (the flash message of the page it lands on). */
+  const postMessage = async (
+    portalBase: string,
+    pageUrl: string,
+    form: MessageForm,
+    msg: { course?: string; recipients: string[]; subject: string; bodyHtml: string; mailing: boolean },
+  ): Promise<MessageSendResult> => {
+    const action = new URL(form.action);
+    // The message must go back to the same eClass it came from, and only to its message form
+    if (!isOnPortal(action, portalBase) || !/\/modules\/message\/message_submit\.php$/i.test(action.pathname)) {
+      throw new Error("Unexpected address on the eClass page.");
+    }
+    const fd = new UndiciFormData();
+    for (const [k, v] of Object.entries(form.fields)) if (!(k === "course" && msg.course)) fd.append(k, v);
+    if (msg.course) fd.append("course", msg.course);
+    for (const r of msg.recipients) fd.append("recipients[]", r);
+    fd.append("message_title", msg.subject);
+    fd.append("body", msg.bodyHtml);
+    if (msg.mailing) fd.append("mailing", "1");
+    fd.append(form.submitName, form.submitValue);
+
+    const res = await getHttp().request(form.action, {
+      method: "POST",
+      multipart: fd,
+      headers: { Referer: pageUrl, Origin: new URL(pageUrl).origin },
+    });
+    const html = await res.text();
+    persistSoon();
+    if (isFirewallBlock(res.status, html)) throw new FirewallError(hostOf(portalBase));
+    if (isLoggedOutPage(res.url, html)) throw new Error("Your eClass session expired before the message was sent. Please try again.");
+    noteHits(portalBase, res.hops);
+
+    const flash = parseFlashMessage(html);
+    if (flash?.kind === "error") return { ok: false, message: flash.text };
+    // "warning": sent, but the email copy did not reach everyone
+    if (flash?.kind === "success" || flash?.kind === "warning") return { ok: true, message: flash.text };
+    // Sent messages land back on the message list; anything else is not a confirmation
+    if (res.status < 400 && /\/modules\/message\/(?:index\.php)?$/i.test(new URL(res.url).pathname)) {
+      return { ok: true, message: "Sent through eClass." };
+    }
+    return { ok: false, message: res.status < 400 ? "eClass did not confirm the message. Check your sent messages on eClass." : `eClass answered with HTTP ${res.status}.` };
   };
 
   /** "[Α] - (ΨΣ-014) - Λογική" -> title "Λογική", public code "ΨΣ-014", semester 1. */
@@ -1189,6 +1304,39 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
         bodyHtml: detail.bodyHtml,
         attachments: detail.attachments.length ? detail.attachments : summary?.attachments,
       };
+    },
+    async messageRecipients(courseCode: string): Promise<MessageRecipient[]> {
+      const compose = await courseMessageForm(courseCode);
+      return (await recipientsOf(compose)).sort((a, b) => Number(Boolean(a.group)) - Number(Boolean(b.group)) || a.name.localeCompare(b.name, "el"));
+    },
+    async sendMessage(input): Promise<MessageSendResult> {
+      const compose = await courseMessageForm(input.courseCode);
+      // Only people eClass itself offers this student (its submit page does not check)
+      const allowed = new Set((await recipientsOf(compose)).map((r) => r.id));
+      const recipients = [...new Set(input.recipients)];
+      if (!recipients.length) throw new MessageError("Choose at least one recipient.");
+      if (recipients.some((r) => !allowed.has(r))) throw new MessageError("eClass does not let you write to one of the people you chose in this course.");
+      return postMessage(compose.portalBase, compose.pageUrl, compose.form, {
+        ...(compose.courseField ? { course: compose.courseField } : {}),
+        recipients,
+        subject: input.subject.trim(),
+        bodyHtml: plainTextToMessageHtml(input.text),
+        mailing: input.mailing,
+      });
+    },
+    async replyToMessage(id: string, input): Promise<MessageSendResult> {
+      if (!/^\d+$/.test(id)) throw new MessageError("Unknown message.");
+      if (!messagePortalMap.has(id)) await this.getMessages();
+      const portalBase = messagePortalMap.get(id) ?? primaryBase;
+      const page = await authedGet(portalBase, `${portalBase}/modules/message/inbox.php?mid=${encodeURIComponent(id)}`);
+      const form = parseMessageForm(page.html, page.url, "#replyBox");
+      if (!form) throw new MessageError("eClass does not offer a reply to this message. Open it on eClass to answer.");
+      const recipients = form.recipients.filter((r) => r.selected).map((r) => r.id);
+      if (!recipients.length) throw new MessageError("eClass did not say who sent this message, so the reply has nowhere to go.");
+      // eClass fills the reply with the message and a line under it; the answer goes on top, the message below it
+      const quoted = (form.body ?? "").replace(/(?:\s*<br\s*\/?>)*\s*<hr[^>]*>(?:\s*<br\s*\/?>)*\s*$/i, "").trim();
+      const bodyHtml = `${plainTextToMessageHtml(input.text)}${quoted ? `<br><hr align='left' width='70%'>${quoted}` : ""}`;
+      return postMessage(portalBase, page.url, form, { recipients, subject: (form.title ?? "").trim(), bodyHtml, mailing: input.mailing });
     },
     listDocuments,
     async listDocumentTree(courseCode: string, maxFolders = 30): Promise<DocumentTree> {

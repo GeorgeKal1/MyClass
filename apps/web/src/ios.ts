@@ -31,7 +31,7 @@ export function iosBrowser(nav: Pick<Navigator, "userAgent" | "platform" | "maxT
   return { kind: "safari", version: Number(/Version\/(\d+)/.exec(ua)?.[1] ?? 0), pad: /iPad/.test(ua) || isIpadAsMac(nav) };
 }
 
-const TYPES_TEXT = "input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, select";
+const TYPES_TEXT = "input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, select, [contenteditable=plaintext-only]";
 
 /**
  * iOS scrolls the page to keep the focused field above the keyboard and, when the keyboard closes,

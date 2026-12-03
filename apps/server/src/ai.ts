@@ -2,10 +2,15 @@ import type {
   Announcement,
   AnnouncementTriage,
   CatalogCourse,
+  ChatFile,
   ChatMessage,
   ChatStreamEvent,
   ExamQuestion,
   Flashcard,
+  Note,
+  NoteAiAction,
+  NoteAiRequest,
+  NoteLink,
   PendingAction,
   QuizQuestion,
   StudyKind,
@@ -22,13 +27,22 @@ import { prepareDocumentForAi } from "./doctext.js";
 import { env } from "./env.js";
 import { rankGeminiModels } from "./gemini-models.js";
 import { AiQuotaError, consumeAiQuota, refundAiQuota } from "./quota.js";
-import { users, type UserRecord } from "./store.js";
+import { createThread, findThread, forget, memoryOf, remember, searchChats, threadsOf, trimThread, summaryOf } from "./chat.js";
+import { addNote, changeNote, NoteLimitError, noteName, noteWords } from "./notes.js";
+import { chatTitleFrom, users, type ChatThreadRecord, type UserRecord } from "./store.js";
 
 /* ------------------------------------------------------------------ */
 /* Tool definitions (Gemini function calling)                          */
 /* ------------------------------------------------------------------ */
 
-const TOOLS = [
+type ToolDef = {
+  type: string;
+  name: string;
+  description: string;
+  parameters: { type: string; properties: Record<string, unknown>; required?: string[] };
+};
+
+const TOOLS: ToolDef[] = [
   {
     type: "function",
     name: "list_courses",
@@ -195,6 +209,101 @@ const TOOLS = [
     },
   },
 ];
+
+/** Tools that only touch the student's own myClass data (notes, the assistant's memory, earlier chats). */
+const OWN_DATA_TOOLS = [
+  {
+    type: "function",
+    name: "create_note",
+    description:
+      "Writes a new note into the student's Notes tab. It is saved at once (no confirmation card), so tell the student in one line what you wrote. " +
+      "kind 'deadline' needs courseCode and assignmentId from get_deadlines; kind 'course' needs courseCode; 'personal' is for everything else. " +
+      "remindAt makes the app send the student a notification at that time.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short title, in the student's language" },
+        body: {
+          type: "string",
+          description: "The note's text: plain text, '• ' bullets, no Markdown marks. For a deadline note, what is due and what to do.",
+        },
+        kind: { type: "string", enum: ["personal", "deadline", "course"], description: "What the note is about" },
+        courseCode: { type: "string", description: "For 'deadline' and 'course' notes: the course code" },
+        assignmentId: { type: "string", description: "For 'deadline' notes: the assignment id from get_deadlines" },
+        remindAt: {
+          type: "string",
+          description:
+            "Optional notification time, Europe/Athens local time as 'YYYY-MM-DD HH:MM'. Only when the student wants a reminder, or for a deadline/appointment they would not want to miss (then pick a sensible time before it).",
+        },
+      },
+      required: ["title", "body", "kind"],
+    },
+  },
+  {
+    type: "function",
+    name: "update_note",
+    description:
+      "Changes one of the student's notes (id from list_notes or create_note): rename it, add text at its end, or set/remove its reminder. Saved at once.",
+    parameters: {
+      type: "object",
+      properties: {
+        noteId: { type: "string", description: "The note's id" },
+        title: { type: "string", description: "Optional new title" },
+        appendText: { type: "string", description: "Optional text to add at the end" },
+        remindAt: {
+          type: "string",
+          description: "Optional: a new reminder time 'YYYY-MM-DD HH:MM' (Europe/Athens), or 'none' to remove the reminder",
+        },
+      },
+      required: ["noteId"],
+    },
+  },
+  {
+    type: "function",
+    name: "list_notes",
+    description:
+      "Lists the student's notes (newest first) with id, title, what each is about, its reminder and the start of its text. Pass query to find notes about something.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Optional words to look for in the notes" } },
+    },
+  },
+  {
+    type: "function",
+    name: "remember",
+    description:
+      "Keeps one short fact about the student for future chats (their goals, preferences, how they like answers, what they find hard, plans they mention). " +
+      "Saved quietly; never store passwords, grades of others or anything they asked you not to keep.",
+    parameters: {
+      type: "object",
+      properties: { fact: { type: "string", description: "One short sentence, written about the student in the third person" } },
+      required: ["fact"],
+    },
+  },
+  {
+    type: "function",
+    name: "forget",
+    description: "Removes one of the facts you keep about the student (its id is in MEMORY), when they ask you to forget it or it is no longer true.",
+    parameters: {
+      type: "object",
+      properties: { memoryId: { type: "string", description: "The fact's id, e.g. m1a2b3c" } },
+      required: ["memoryId"],
+    },
+  },
+  {
+    type: "function",
+    name: "search_past_chats",
+    description:
+      "Searches what the student and you said in their earlier chats (not this one). Use it when they refer to an earlier conversation ('what did we say about…', 'like last time').",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "Words to look for" } },
+      required: ["query"],
+    },
+  },
+];
+TOOLS.push(...OWN_DATA_TOOLS);
+const OWN_DATA_TOOL_NAMES = new Set(OWN_DATA_TOOLS.map((t) => t.name));
 
 const MUTATING_TOOLS = new Set(["enroll_course", "unenroll_course", "archive_semester"]);
 
@@ -457,6 +566,134 @@ async function runReadOnlyToolNow(
     }
     default:
       return { error: `Unknown tool: ${name}` };
+  }
+}
+
+/** "2026-12-05 09:00" (Athens) or an ISO time, as ISO; null when it can't be read. */
+export function parseRemindAt(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const v = raw.trim().replace(/^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2}).*$/, (all, d: string, h: string, m: string) =>
+    /[zZ]|[+-]\d{2}:?\d{2}$/.test(all) ? all : `${d}T${h.padStart(2, "0")}:${m}:00`,
+  );
+  // The process runs in Europe/Athens (tz.ts), so a time without an offset is Greek local time
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** The student's notes for the assistant: what each is about and the start of its text. */
+function notesForAssistant(user: UserRecord, query?: string) {
+  const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("el").replace(/ς/g, "σ");
+  const words = query ? fold(query).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2) : [];
+  return [...(user.notes ?? [])]
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .filter((n) => {
+      if (!words.length) return true;
+      const hay = fold([n.title, noteWords(n.body), n.link?.courseTitle ?? "", n.link?.courseCode ?? "", n.link?.kind === "deadline" ? n.link.title : ""].join(" "));
+      return words.every((w) => hay.includes(w));
+    })
+    .slice(0, 25)
+    .map((n) => ({
+      id: n.id,
+      title: noteName(n),
+      about: !n.link
+        ? "personal"
+        : n.link.kind === "file"
+          ? `file ${n.link.name} (${n.link.courseTitle ?? n.link.courseCode})`
+          : n.link.kind === "deadline"
+            ? `deadline ${n.link.title} (${n.link.courseTitle ?? n.link.courseCode})${n.link.deadline ? `, due ${formatAthens(n.link.deadline, "en")}` : ""}`
+            : `course ${n.link.courseTitle ?? n.link.courseCode}`,
+      ...(n.remindAt ? { reminder: `${formatAthens(n.remindAt, "en")}${Date.parse(n.remindAt) < Date.now() ? " (past)" : ""}` } : {}),
+      text: noteWords(n.body).replace(/\s+/g, " ").trim().slice(0, 300),
+      updated: n.updatedAt.slice(0, 10),
+    }));
+}
+
+/**
+ * The tools that work on the student's own myClass data. They need no confirmation card: notes can
+ * be edited or deleted in the app, and the memory is shown in the Assistant with a delete button.
+ */
+function runOwnDataTool(
+  user: UserRecord,
+  thread: ChatThreadRecord,
+  name: string,
+  args: Record<string, unknown>,
+  onNote: (note: Note) => void,
+): unknown {
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  try {
+    switch (name) {
+      case "create_note": {
+        const kind = str(args.kind) || "personal";
+        let link: NoteLink | undefined;
+        const code = str(args.courseCode);
+        if (kind === "deadline") {
+          const id = str(args.assignmentId);
+          const known = (user.deadlines ?? []).find(
+            (d) => d.id === id && (!code || d.courseCode.toUpperCase() === code.toUpperCase()),
+          );
+          if (!known) {
+            return { error: "No known deadline with that assignmentId. Call get_deadlines and use an id from it, or write a personal note." };
+          }
+          link = { kind: "deadline", courseCode: known.courseCode, courseTitle: known.courseTitle, assignmentId: known.id, title: known.title, deadline: known.deadline };
+        } else if (kind === "course") {
+          if (!code) return { error: "A course note needs courseCode." };
+          const meta = (user.deadlines ?? []).find((d) => d.courseCode.toUpperCase() === code.toUpperCase());
+          link = { kind: "course", courseCode: code, ...(meta?.courseTitle ? { courseTitle: meta.courseTitle } : {}) };
+        }
+        let remindAt: string | undefined;
+        if (str(args.remindAt)) {
+          const at = parseRemindAt(args.remindAt);
+          if (!at) return { error: "remindAt must look like 2026-12-05 09:00" };
+          if (Date.parse(at) < Date.now() - 60_000) return { error: "That reminder time has already passed. Ask the student for a later time." };
+          remindAt = at;
+        }
+        const title = str(args.title);
+        const body = str(args.body);
+        if (!title && !body) return { error: "A note needs a title or text." };
+        const note = addNote(user, { title, body, link, remindAt });
+        onNote(note);
+        return {
+          saved: true,
+          id: note.id,
+          title: noteName(note),
+          ...(remindAt ? { reminder: formatAthens(remindAt, "en") } : {}),
+        };
+      }
+      case "update_note": {
+        const raw = str(args.remindAt);
+        let remindAt: string | null | undefined;
+        if (/^(none|null|remove|off)$/i.test(raw)) remindAt = null;
+        else if (raw) {
+          const at = parseRemindAt(raw);
+          if (!at) return { error: "remindAt must look like 2026-12-05 09:00, or 'none'" };
+          if (Date.parse(at) < Date.now() - 60_000) return { error: "That reminder time has already passed." };
+          remindAt = at;
+        }
+        const note = changeNote(user, str(args.noteId), { title: str(args.title), append: str(args.appendText), remindAt });
+        if (!note) return { error: "No note with that id. Call list_notes." };
+        onNote(note);
+        return { saved: true, id: note.id, title: noteName(note), ...(note.remindAt ? { reminder: formatAthens(note.remindAt, "en") } : {}) };
+      }
+      case "list_notes": {
+        const list = notesForAssistant(user, str(args.query) || undefined);
+        return list.length ? list : { notes: [], info: args.query ? "No note matches." : "The student has no notes yet." };
+      }
+      case "remember": {
+        const item = remember(user, str(args.fact));
+        return item ? { kept: true, id: item.id } : { error: "Nothing to keep." };
+      }
+      case "forget":
+        return forget(user, str(args.memoryId)) ? { removed: true } : { error: "No fact with that id." };
+      case "search_past_chats": {
+        const hits = searchChats(user, str(args.query), thread.id);
+        return hits.length ? hits : { found: 0, info: "Nothing about that in earlier chats." };
+      }
+      default:
+        return { error: `Unknown tool: ${name}` };
+    }
+  } catch (err) {
+    if (err instanceof NoteLimitError) return { error: err.message };
+    throw err;
   }
 }
 
@@ -1187,6 +1424,178 @@ export async function generateStudyMaterial(
 }
 
 /* ------------------------------------------------------------------ */
+/* Notes: tidy, summarize, expand, quiz, notes from the linked file,   */
+/* and the note's small chat                                           */
+/* ------------------------------------------------------------------ */
+
+/** AI text that goes into a plain-text note: no Markdown marks, "• " bullets. */
+export function plainNoteText(raw: string): string {
+  return cleanReadableAssistantText(raw)
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/^(\s*)\*\s+/gm, "$1• ")
+    .replace(/\*\*/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const NOTE_PROMPTS: Record<Exclude<NoteAiAction, "ask">, string> = {
+  tidy:
+    "Rewrite the note so it is tidy and easy to study from: fix spelling and grammar, group related points under short heading lines, " +
+    "turn run-on text into bullets. Keep every fact, number, formula, date and name exactly as written. Add nothing new and drop nothing.",
+  summarize: "Summarize the note in 3 to 6 bullets, the most important point first. Keep exact numbers, dates and formulas.",
+  expand:
+    "Expand the note into fuller study notes: explain each terse point in one to three sentences, define the terms it uses and add a short " +
+    "example where it helps. Keep the note's order and headings. Do not state anything you are unsure of as fact.",
+  quiz:
+    "Write 5 short questions that check the note's content, from easy to harder. After each question put its answer on the next line, " +
+    'starting with "→ ". Leave a blank line between questions.',
+  fromFile:
+    "Make concise study notes from the attached course document: a short heading line per topic, bullets with the key definitions, results " +
+    "and formulas, and any requirements or deadlines exactly as written. Skip what the student's note already covers. At most about 350 words.",
+};
+
+/**
+ * The AI tools of one note. The note's text comes with the request (the editor may hold changes the
+ * server has not saved yet). Only fromFile, and ask on a note linked to a file, open the course file:
+ * a copy opened in the last hours is reused, otherwise it is the student's own visit (the route runs
+ * it as one). Counts one request against the hourly quota on the shared key.
+ */
+export async function noteAssist(user: UserRecord, req: NoteAiRequest): Promise<string> {
+  const lang = user.settings.language;
+  const el = lang === "el";
+  const body = req.note.body.trim();
+  const question = req.question?.trim() ?? "";
+  if (req.action === "ask" && !question) throw new Error(el ? "Γράψε πρώτα την ερώτησή σου." : "Type your question first.");
+  if (req.action === "fromFile" && !req.file) {
+    throw new Error(el ? "Η σημείωση δεν έχει συνδεδεμένο αρχείο." : "This note has no file linked.");
+  }
+  if (req.action !== "ask" && req.action !== "fromFile" && !body) {
+    throw new Error(el ? "Η σημείωση είναι άδεια." : "The note is empty.");
+  }
+  if (geminiAuthCandidates(user).length === 0) throw new Error(aiUnavailableText(lang, "no-key"));
+  const stamp = consumeAiQuota(user);
+
+  const languageName = el ? "Greek" : "English";
+  const format =
+    'Plain text only: no Markdown marks (no #, no **, no backticks) and no LaTeX; formulas in readable plain text. Use "• " for bullets and ' +
+    `a short line of its own as a heading. Write in the language the note is written in; if that is unclear, in ${languageName}.`;
+  const system =
+    req.action === "ask"
+      ? "You are a study helper inside a university student's notes. Answer their question. Use their note and the attached course file " +
+        "when they are relevant; otherwise answer from general knowledge and say in a few words that it is not from their material. " +
+        `Be concise, at most about 180 words unless they ask for more. ${format}`
+      : `You help a university student with their own study notes. ${NOTE_PROMPTS[req.action]} ${format} ` +
+        "Output only the result, no preamble and no closing remarks.";
+
+  const noteBlock = [
+    `Note title: ${req.note.title.trim() || "(untitled)"}`,
+    req.note.context ? `About: ${req.note.context}` : "",
+    "----- NOTE -----",
+    body || "(empty)",
+    "----- END OF NOTE -----",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const instruction = req.action === "ask" ? `${noteBlock}\n\nQuestion: ${question}` : noteBlock;
+
+  // Earlier turns of the chat, alternating and starting with the student (what Gemini expects)
+  const history: GeminiContent[] = [];
+  if (req.action === "ask") {
+    for (const turn of req.history ?? []) {
+      const role = turn.role === "user" ? "user" : "model";
+      const last = history[history.length - 1];
+      if (!last && role === "model") continue;
+      if (last?.role === role) last.parts.push({ text: turn.text });
+      else history.push({ role, parts: [{ text: turn.text }] });
+    }
+    if (history[history.length - 1]?.role === "user") history.pop();
+  }
+
+  try {
+    let parts: (auth: GeminiAuth) => Promise<GeminiPart[]> = async () => [{ text: instruction }];
+    if (req.file && (req.action === "fromFile" || req.action === "ask")) {
+      const doc = await documentParts(user, req.file.courseCode, req.file.path, (filename) =>
+        `Attached course file: "${filename}".\n\n${instruction}`,
+      );
+      parts = doc.parts;
+    }
+    const { response } = await geminiGenerate(user, async (auth) => ({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [...history, { role: "user", parts: await parts(auth) }],
+      generationConfig: {
+        temperature: req.action === "ask" || req.action === "expand" ? 0.4 : 0.2,
+        maxOutputTokens: 8192,
+      },
+    }));
+    const raw = textOf(response);
+    if (!raw) throw new GeminiError("empty", "Empty answer");
+    return plainNoteText(raw);
+  } catch (err) {
+    refundAiQuota(user, stamp);
+    if (err instanceof GeminiError) {
+      throw new Error(req.file ? documentErrorText(lang, err) : aiUnavailableText(lang, err.reason, err.message));
+    }
+    throw err;
+  }
+}
+
+/**
+ * "Ask AI" beside a course file: a short chat about that one file. The file is read the way the
+ * note tools read it (a copy opened in the last hours is reused). Counts one request against the
+ * hourly quota on the shared key.
+ */
+export async function askAboutDocument(
+  user: UserRecord,
+  courseCode: string,
+  path: string,
+  question: string,
+  turns: Array<{ role: "user" | "assistant"; text: string }> = [],
+): Promise<string> {
+  const lang = user.settings.language;
+  const el = lang === "el";
+  const q = question.trim();
+  if (!q) throw new Error(el ? "Γράψε πρώτα την ερώτησή σου." : "Type your question first.");
+  if (geminiAuthCandidates(user).length === 0) throw new Error(aiUnavailableText(lang, "no-key"));
+  const stamp = consumeAiQuota(user);
+
+  const languageName = el ? "Greek" : "English";
+  const system =
+    "You are a study helper. A university student is reading the attached course file and asks about it. Answer from the file " +
+    "first: quote exact numbers, dates, requirements and formulas, and say where in it the answer is (a slide, page or section) " +
+    "when that is clear. When the file does not cover the question, answer from general knowledge and say in a few words that " +
+    "it is not from the file. Be concise, at most about 200 words unless they ask for more. " +
+    'Plain text only: no Markdown marks (no #, no **, no backticks) and no LaTeX; formulas in readable plain text. Use "• " for ' +
+    `bullets and a short line of its own as a heading. Write in the language of the question; if that is unclear, in ${languageName}.`;
+
+  // Earlier turns, alternating and starting with the student (what Gemini expects)
+  const history: GeminiContent[] = [];
+  for (const turn of turns) {
+    const role = turn.role === "user" ? "user" : "model";
+    const last = history[history.length - 1];
+    if (!last && role === "model") continue;
+    if (last?.role === role) last.parts.push({ text: turn.text });
+    else history.push({ role, parts: [{ text: turn.text }] });
+  }
+  if (history[history.length - 1]?.role === "user") history.pop();
+
+  try {
+    const doc = await documentParts(user, courseCode, path, (filename) => `Attached course file: "${filename}".\n\nQuestion: ${q}`);
+    const { response } = await geminiGenerate(user, async (auth) => ({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [...history, { role: "user", parts: await doc.parts(auth) }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
+    }));
+    const raw = textOf(response);
+    if (!raw) throw new GeminiError("empty", "Empty answer");
+    return plainNoteText(raw);
+  } catch (err) {
+    refundAiQuota(user, stamp);
+    if (err instanceof GeminiError) throw new Error(documentErrorText(lang, err));
+    throw err;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Announcement triage: "action needed" vs "FYI"                       */
 /* ------------------------------------------------------------------ */
 
@@ -1338,7 +1747,48 @@ async function streamToBuffer(stream: AsyncIterable<Uint8Array> | NodeJS.Readabl
 /* System prompt                                                       */
 /* ------------------------------------------------------------------ */
 
-async function buildSystemInstruction(user: UserRecord): Promise<string> {
+/** What the assistant knows from outside this chat: kept facts, earlier chats, the files attached here. */
+function memoryLines(user: UserRecord, thread: ChatThreadRecord): string[] {
+  const facts = memoryOf(user);
+  const earlier = [...threadsOf(user)]
+    .filter((t) => t.id !== thread.id && t.messages.length)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 8);
+  const reminders = (user.notes ?? [])
+    .filter((n) => n.remindAt && Date.parse(n.remindAt) > Date.now())
+    .sort((a, b) => a.remindAt!.localeCompare(b.remindAt!))
+    .slice(0, 8);
+  const lines = [
+    "",
+    "MEMORY",
+    facts.length
+      ? "- Facts you keep about the student (use them quietly, don't recite them; ids are for forget):"
+      : "- You keep no facts about the student yet.",
+    ...facts.map((m) => `  - [${m.id}] ${m.text}`),
+    earlier.length
+      ? "- Their earlier chats (newest first; search_past_chats finds what was said):"
+      : "- This is their first chat.",
+    ...earlier.map((t) => `  - ${t.updatedAt.slice(0, 10)}: ${t.title}`),
+    `- Notes: ${(user.notes ?? []).length} (list_notes reads them).${reminders.length ? " Upcoming note reminders:" : ""}`,
+    ...reminders.map((n) => `  - ${formatAthens(n.remindAt!, "en")}: ${noteName(n)}`),
+  ];
+  if (thread.files.length) {
+    lines.push(
+      "",
+      "ATTACHED TO THIS CHAT (their content comes with the student's newest message; answer from them first when the question is about them, and name the file you used):",
+      ...thread.files.map((f) =>
+        f.kind === "course"
+          ? `- Course file "${f.name}" (${f.courseTitle ?? f.courseCode})`
+          : f.kind === "note"
+            ? `- The student's note "${f.title}"`
+            : `- File from the student's device "${f.name}"`,
+      ),
+    );
+  }
+  return lines;
+}
+
+async function buildSystemInstruction(user: UserRecord, thread: ChatThreadRecord): Promise<string> {
   const profile = profileFor(user.universityId);
   const acadYear = profile.academicYearBounds();
   // The university's own lines: which university, department and eClass portals
@@ -1374,7 +1824,7 @@ async function buildSystemInstruction(user: UserRecord): Promise<string> {
     uniText.portalsLine,
     "- Enrolled courses (code — title — professor — semester):",
     courseLines,
-    "- The app has: Home (calendar with all deadlines), Courses (documents with an 'AI summary' button, announcements, assignments with file upload/submission, every other eClass tool), Messages, Assistant (you), Settings.",
+    "- The app has: Home (calendar with all deadlines), Courses (documents with an 'AI summary' button, announcements, assignments with file upload/submission, every other eClass tool), Inbox, Notes (the student's notes, with reminders), Assistant (you, with saved chats and files the student can attach), Settings.",
     "",
     "HOW TO WORK",
     "- Get facts with tools. Never invent courses, dates, grades, files, rooms or professors. If a tool returns nothing or fails, say so in one sentence and suggest the next step.",
@@ -1390,6 +1840,10 @@ async function buildSystemInstruction(user: UserRecord): Promise<string> {
     "- Only use items from the current academic year unless the student explicitly asks about older ones.",
     "- Overviews ('what's new', 'what do I have today', 'summarize my week'): combine get_announcements, get_deadlines and get_messages as needed.",
     "- For general study help (explain a concept, make a study plan, quiz me), answer directly from your knowledge; use course files when the student refers to their course material.",
+    "- Notes: write them yourself with create_note, without asking first, when the student asks you to note, write down, plan or remind them of something, or tells you about something they will need later (an exam date, an appointment, a personal task, a plan). A deadline from get_deadlines becomes a 'deadline' note. Don't write notes for ordinary questions, and never the same note twice (list_notes shows what exists; update_note changes one). After writing, say in one short line what you saved and when it will remind them.",
+    "- Reminders: a note's remindAt sends the student a notification. Set one when they ask to be reminded; for a deadline note pick a sensible time before it (e.g. the evening before) and say so.",
+    "- Memory: when the student tells you something lasting about themselves (their goals, how they like answers, what they find hard), keep it with remember, quietly. If they ask what you remember, list the MEMORY facts; if they ask you to forget something, use forget.",
+    ...memoryLines(user, thread),
     "",
     "STYLE",
     "- Reply in the student's language (Greek or English) and match their tone. Be concise: answer first, details after. No filler, no repeating the question.",
@@ -1403,39 +1857,106 @@ async function buildSystemInstruction(user: UserRecord): Promise<string> {
 /* ------------------------------------------------------------------ */
 
 /** One chat turn. Everything it asks eClass for is the assistant's doing ("agent"), not the student's. */
+/**
+ * The files attached to a chat, as parts of the student's newest message. Course files are read the
+ * way "Ask AI" beside a file reads them: the student attached them, so it is their visit (a copy
+ * opened in the last hours is reused). A file that can't be read becomes a line saying why.
+ */
+/**
+ * The attached files as parts of the student's message. With `textOnly` the course files are left
+ * out (Gemini refused one of them), so the rest of the chat still gets an answer.
+ */
+async function attachedParts(user: UserRecord, files: ChatFile[]): Promise<(auth: GeminiAuth, textOnly?: boolean) => Promise<GeminiPart[]>> {
+  if (!files.length) return async () => [];
+  const loaded = await Promise.all(
+    files.map(async (f): Promise<(auth: GeminiAuth, textOnly?: boolean) => Promise<GeminiPart[]>> => {
+      if (f.kind === "note") {
+        const note = (user.notes ?? []).find((n) => n.id === f.noteId);
+        const text = note
+          ? `Attached note "${noteName(note)}":\n${noteWords(note.body).trim().slice(0, 20_000) || "(empty)"}`
+          : `(The attached note "${f.title}" was deleted.)`;
+        return async () => [{ text }];
+      }
+      if (f.kind === "upload") {
+        const up = user.chat.uploads?.[f.id];
+        const text = up
+          ? `Attached file from the student's device "${up.name}":\n${up.text}`
+          : `(The attached file "${f.name}" is no longer on the server: ask the student to attach it again if needed.)`;
+        return async () => [{ text }];
+      }
+      try {
+        const doc = await withOrigin("interactive", () =>
+          documentParts(user, f.courseCode, f.path, (filename) => `Attached course file "${filename}" (${f.courseTitle ?? f.courseCode}).`),
+        );
+        return async (auth, textOnly) =>
+          textOnly
+            ? [{ text: `(The attached course file "${f.name}" could not be read by the AI: it may be damaged or protected. Tell the student.)` }]
+            : doc.parts(auth);
+      } catch (err) {
+        return async () => [{ text: `(The attached course file "${f.name}" could not be read: ${(err as Error).message})` }];
+      }
+    }),
+  );
+  return async (auth, textOnly) => {
+    const parts: GeminiPart[] = [{ text: "----- FILES ATTACHED TO THIS CHAT -----" }];
+    for (const p of loaded) parts.push(...(await p(auth, textOnly)));
+    parts.push({ text: "----- END OF ATTACHED FILES -----" });
+    return parts;
+  };
+}
+
 export function runAssistantTurn(
   user: UserRecord,
   userMessageText: string,
   emit: (ev: ChatStreamEvent) => void,
+  threadId?: string,
 ): Promise<ChatMessage> {
-  return withOrigin("agent", () => runAssistantTurnNow(user, userMessageText, emit));
+  return withOrigin("agent", () => runAssistantTurnNow(user, userMessageText, emit, threadId));
 }
 
 async function runAssistantTurnNow(
   user: UserRecord,
   userMessageText: string,
   emit: (ev: ChatStreamEvent) => void,
+  threadId?: string,
 ): Promise<ChatMessage> {
   const lang = user.settings.language;
+  let thread = findThread(user, threadId);
+  if (!thread) {
+    thread = createThread(user, userMessageText);
+    emit({ type: "thread", thread: summaryOf(thread) });
+  } else if (!thread.messages.length) {
+    // A chat opened with files first is named by its first question
+    const named = chatTitleFrom(userMessageText);
+    users.update(user.id, () => {
+      thread!.title = named;
+    });
+    emit({ type: "thread", thread: summaryOf(thread) });
+  }
+  const chat = thread;
   // Earlier turns as plain text (tool calls/results stay inside the turn that made them).
   // The last five exchanges are enough context and keep every request's input small.
-  const priorTurns: GeminiContent[] = user.chat.messages
+  const priorTurns: GeminiContent[] = chat.messages
     .filter((m) => m.text.trim())
     .slice(-10)
     .map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.text }] }));
   while (priorTurns.length && priorTurns[0].role !== "user") priorTurns.shift();
 
+  const now = new Date().toISOString();
   const userMsg: ChatMessage = {
     id: randomId(8),
     role: "user",
     text: userMessageText,
-    createdAt: new Date().toISOString(),
+    createdAt: now,
+    ...(chat.files.length ? { files: chat.files.map((f) => (f.kind === "note" ? f.title : f.name)) } : {}),
   };
-  users.update(user.id, (u) => {
-    u.chat.messages.push(userMsg);
+  users.update(user.id, () => {
+    chat.messages.push(userMsg);
+    chat.updatedAt = now;
   });
 
   const toolsUsed: string[] = [];
+  const notesMade = new Map<string, { id: string; title: string; remindAt?: string }>();
   let pendingAction: PendingAction | undefined;
   let finalText = "";
   let stamp: number | null = null;
@@ -1443,24 +1964,40 @@ async function runAssistantTurnNow(
   try {
     // Limit on the shared key; throws AiQuotaError (answered below without calling Gemini)
     stamp = consumeAiQuota(user);
-    const systemInstruction = await buildSystemInstruction(user);
-    const contents: GeminiContent[] = [...priorTurns, { role: "user", parts: [{ text: userMessageText }] }];
+    const systemInstruction = await buildSystemInstruction(user, chat);
+    const filesFor = await attachedParts(user, chat.files);
+    /** What came after the student's message in this turn: the model's calls and the tools' answers. */
+    const contents: GeminiContent[] = [];
     const session: GeminiSession = {};
+    /** Set once Gemini refused an attached course file: the turn goes on without the course files. */
+    let filesRefused = false;
+    const hasCourseFiles = chat.files.some((f) => f.kind === "course");
 
     const MAX_ROUNDS = 8;
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const lastRound = round === MAX_ROUNDS - 1;
-      const { response } = await geminiGenerate(
-        user,
-        {
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents,
-          tools: [{ functionDeclarations: functionDeclarationsFor(user) }],
-          toolConfig: { functionCallingConfig: { mode: lastRound ? "NONE" : "AUTO" } },
-          generationConfig: { temperature: 0.4 },
-        },
-        session,
-      );
+      const ask = () =>
+        geminiGenerate(
+          user,
+          async (auth) => ({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [...priorTurns, { role: "user", parts: [...(await filesFor(auth, filesRefused)), { text: userMessageText }] }, ...contents],
+            tools: [{ functionDeclarations: functionDeclarationsFor(user) }],
+            toolConfig: { functionCallingConfig: { mode: lastRound ? "NONE" : "AUTO" } },
+            generationConfig: { temperature: 0.4 },
+          }),
+          session,
+        );
+      let response: Awaited<ReturnType<typeof ask>>["response"];
+      try {
+        ({ response } = await ask());
+      } catch (err) {
+        // A 400 about the input with a course file attached: Gemini could not read that file
+        if (!(hasCourseFiles && !filesRefused && err instanceof GeminiError && err.reason === "error" && /\(400\)/.test(err.message))) throw err;
+        console.warn("[assistant] an attached course file was refused, answering without it:", err.message);
+        filesRefused = true;
+        ({ response } = await ask());
+      }
 
       const parts = response.candidates?.[0]?.content?.parts ?? [];
       const calls = parts.filter((p) => p.functionCall?.name);
@@ -1515,7 +2052,12 @@ async function runAssistantTurnNow(
 
         let toolResult: unknown;
         try {
-          toolResult = await runReadOnlyTool(user, fc.name, args);
+          toolResult = OWN_DATA_TOOL_NAMES.has(fc.name)
+            ? runOwnDataTool(user, chat, fc.name, args, (note) => {
+                notesMade.set(note.id, { id: note.id, title: noteName(note), ...(note.remindAt ? { remindAt: note.remindAt } : {}) });
+                emit({ type: "note", note });
+              })
+            : await runReadOnlyTool(user, fc.name, args);
         } catch (toolErr) {
           // Let the model explain the failure instead of aborting the whole answer
           toolResult = { error: (toolErr as Error).message || "Tool failed" };
@@ -1563,10 +2105,13 @@ async function runAssistantTurnNow(
     createdAt: new Date().toISOString(),
     action: pendingAction,
     toolsUsed: toolsUsed.length ? toolsUsed : undefined,
+    ...(notesMade.size ? { notes: [...notesMade.values()] } : {}),
   };
 
   users.update(user.id, (u) => {
-    u.chat.messages.push(assistantMsg);
+    chat.messages.push(assistantMsg);
+    chat.updatedAt = assistantMsg.createdAt;
+    trimThread(chat);
     u.chat.history = [];
   });
 

@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_SETTINGS,
+  type ChatFile,
+  type ChatMemoryItem,
   type ChatMessage,
+  type Note,
   type NotificationItem,
   type PendingAction,
   type UserSettings,
@@ -119,12 +122,30 @@ export interface UserRecord {
   remindersSent?: string[];
   /** Secret for the private calendar feed URL (absent = feed off). */
   calendarToken?: string;
+  /** The student's notes (Notes tab), in no particular order: the app sorts them. */
+  notes?: Note[];
   chat: {
+    /** Before chats (2026-12): the one conversation. Moved into `threads` when the record is read. */
     messages: ChatMessage[];
     /** Raw Gemini interaction steps (stateless mode – we own the history). */
     history: unknown[];
     pending: Record<string, PendingToolCall>;
+    /** The student's chats with the assistant, newest change last. */
+    threads?: ChatThreadRecord[];
+    /** What the assistant keeps about the student between chats. */
+    memory?: ChatMemoryItem[];
+    /** Text of files from the student's device attached to chats, by id. */
+    uploads?: Record<string, { name: string; text: string; at: string }>;
   };
+}
+
+export interface ChatThreadRecord {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  files: ChatFile[];
 }
 
 interface SessionRecord {
@@ -364,8 +385,18 @@ export function newUser(id: string, universityId: string, username: string): Use
     eclassHits: { since: new Date().toISOString(), portals: {} },
     notifications: [],
     pushSubscriptions: [],
-    chat: { messages: [], history: [], pending: {} },
+    chat: { messages: [], history: [], pending: {}, threads: [], memory: [], uploads: {} },
   };
+}
+
+/** A chat's name from its first question: the first line, cut at a word near 60 characters. */
+export function chatTitleFrom(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  // An empty title: the app names the chat in the student's language
+  if (line.length <= 60) return line;
+  const cut = line.slice(0, 60);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?·-]+$/, "")}…`;
 }
 
 export const users = {
@@ -390,6 +421,23 @@ export const users = {
         u.settings.accessibility.reduceMotion = "off";
       }
       delete (u as { reduceMotionDefaultOn?: boolean }).reduceMotionDefaultOn;
+      // The one conversation of older records becomes their first chat
+      if (!u.chat.threads) {
+        const old = u.chat.messages ?? [];
+        u.chat.threads = old.length
+          ? [
+              {
+                id: `t${Date.parse(old[0].createdAt) || Date.now()}`,
+                title: chatTitleFrom(old.find((m) => m.role === "user")?.text ?? ""),
+                createdAt: old[0].createdAt,
+                updatedAt: old[old.length - 1].createdAt,
+                messages: old,
+                files: [],
+              },
+            ]
+          : [];
+        u.chat.messages = [];
+      }
       // Older records: removed "google" AI mode and the old hard-coded model name
       const ai = u.settings.ai ?? DEFAULT_SETTINGS.ai;
       u.settings.ai = {

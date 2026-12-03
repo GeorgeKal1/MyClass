@@ -34,7 +34,7 @@ self.addEventListener("push", (event) => {
       // One tag per item: a new announcement does not replace the previous one
       tag: payload.id || "myclass-push",
       renotify: true,
-      requireInteraction: payload.kind === "deadline",
+      requireInteraction: payload.kind === "deadline" || payload.kind === "reminder",
       vibrate: [150, 70, 150],
       data: { route: payload.route || "/" },
     }),

@@ -12,6 +12,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => {
   const sent: Array<{ url: string; method: string }> = [];
+  /** What forms were posted to eClass, as name -> values (messages). */
+  const posted: Array<{ url: string; fields: Record<string, string[]> }> = [];
   const mode = { announcementsAnswerHtml: false };
 
   const html = (body: string, status = 200) =>
@@ -102,7 +104,44 @@ const fake = vi.hoisted(() => {
         ],
       });
     }
-    if (p === "/modules/message/inbox.php") return html(`<div id="msg_area"><div class="card-body"><div>Γεια</div></div></div>`);
+    if (p === "/modules/message/inbox.php") {
+      // The message, then eClass' hidden reply and forward boxes (both post to message_submit.php)
+      return html(`<div id="msg_area"><div class="card-body"><div>Γεια</div></div></div>
+        <div id='replyBox' style='display:none;'><form method='post' action='message_submit.php' enctype='multipart/form-data'>
+          <input type='hidden' name='token' value='tok-reply'>
+          <input type='hidden' name='course' value='TMC106' />
+          <select name='recipients[]' multiple='multiple' id='select-recipients'>
+            <option value='99' selected>ΔΙΔΑΣΚΩΝ (prof)</option><option value='120'>ΣΥΜΦΟΙΤΗΤΗΣ (st1)</option>
+          </select>
+          <input type='text' name='message_title' value='Re: Ερωτηματολόγιο'>
+          <textarea name='body'>&lt;div&gt;Γεια&lt;/div&gt;&lt;hr align='left' width='70%'&gt;&lt;br&gt;&lt;br&gt;</textarea>
+          <input type='checkbox' name='mailing' value='1' checked />
+          <button type='submit' name='submit' value='Καταχώρηση'>Καταχώρηση</button>
+        </form></div>
+        <div id='forwardBox' style='display:none;'><form method='post' action='message_submit.php'>
+          <input type='hidden' name='token' value='tok-forward'><input type='hidden' name='keepAttachment' value='43035'>
+          <select name='recipients[]' multiple><option value='120'>ΣΥΜΦΟΙΤΗΤΗΣ (st1)</option></select>
+        </form></div>`);
+    }
+    if (p === "/modules/message/index.php") {
+      // The compose page outside a course, with the menu of courses that take messages
+      if (q.get("upload") === "1" && !q.get("course")) {
+        return html(`<form class='form-horizontal' method='post' action='message_submit.php' enctype='multipart/form-data'>
+          <select id='courseselect' class='form-select' name='course'><option value='-1'>Επιλογή</option><option value='TMC106'>ΚΡΥΠΤΟΓΡΑΦΙΑ</option></select>
+          <select name='recipients[]' multiple='multiple' id='select-recipients'></select>
+          <input type='text' name='message_title' id='message_title_id'>
+          <textarea name='body' id='body'></textarea>
+          <input id='send_mail_id' type='checkbox' name='mailing' value='1' checked />
+          <input type='submit' class='submitAdminBtn' name='submit' value='Αποστολή'>
+          <input type='hidden' name='token' value='tok-compose'>
+        </form>`);
+      }
+      return html(`<div class='alert alert-success'><span>Το μήνυμά σας στάλθηκε.</span></div>`);
+    }
+    if (p === "/modules/message/load_recipients.php" && method === "POST") {
+      return json({ "_5": "Ομάδα 1", "99": "ΔΙΔΑΣΚΩΝ (prof)", "120": "ΣΥΜΦΟΙΤΗΤΗΣ &amp; Co (st1)" });
+    }
+    if (p === "/modules/message/message_submit.php" && method === "POST") return redirect("/modules/message/index.php");
     if (p === "/modules/auth/courses.php") return html(CATALOG);
     if (p === "/modules/auth/course_submit.php") return html("registered");
     if (p === "/modules/usage/index.php") return html(`<script>var user = 7651;</script>`);
@@ -125,17 +164,22 @@ const fake = vi.hoisted(() => {
     return html("Not found", 404);
   }
 
-  return { sent, mode, respond };
+  return { sent, posted, mode, respond };
 });
 
 vi.mock("undici", async (importOriginal) => {
   const actual = await importOriginal<typeof import("undici")>();
   return {
     ...actual,
-    fetch: async (input: string | URL, init?: { method?: string }) => {
+    fetch: async (input: string | URL, init?: { method?: string; body?: unknown }) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       fake.sent.push({ url, method });
+      if (method === "POST" && init?.body instanceof actual.FormData) {
+        const fields: Record<string, string[]> = {};
+        for (const [k, v] of init.body.entries()) (fields[k] ??= []).push(String(v));
+        fake.posted.push({ url, fields });
+      }
       return fake.respond(new URL(url), method);
     },
   };
@@ -186,6 +230,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   fake.sent.length = 0;
+  fake.posted.length = 0;
   fake.mode.announcementsAnswerHtml = false;
 });
 
@@ -457,5 +502,76 @@ describe("tabs running the old app code", () => {
       expect(res.status, p).toBe(426);
     }
     expect(fake.sent.length).toBe(0);
+  });
+});
+describe("writing messages through eClass", () => {
+  it("lists who the student may write to in a course without visiting the course", async () => {
+    const res = await call("/api/messages/recipients?course=TMC106");
+    expect(res.status).toBe(200);
+    const { recipients } = (await res.json()) as { recipients: Array<{ id: string; name: string; group?: boolean }> };
+    // people first, by name, then groups
+    expect(recipients).toEqual([
+      { id: "99", name: "ΔΙΔΑΣΚΩΝ (prof)" },
+      { id: "120", name: "ΣΥΜΦΟΙΤΗΤΗΣ & Co (st1)" },
+      { id: "_5", name: "Ομάδα 1", group: true },
+    ]);
+    expect(counted()).toEqual([]);
+    expect(fake.sent.every((r) => !new URL(r.url).searchParams.has("course"))).toBe(true);
+  });
+
+  it("sends a new message with eClass' own form fields, still without a course visit", async () => {
+    const res = await call("/api/messages", {
+      method: "POST",
+      body: JSON.stringify({ courseCode: "TMC106", recipients: ["99"], subject: "Ερώτηση", body: "Καλησπέρα,\nτι ισχύει για <b>το project</b>;" }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { result: { ok: boolean; message: string } }).result).toEqual({ ok: true, message: "Το μήνυμά σας στάλθηκε." });
+    const submit = fake.posted.find((p) => p.url.endsWith("/modules/message/message_submit.php"));
+    expect(submit?.fields).toMatchObject({
+      token: ["tok-compose"],
+      course: ["TMC106"],
+      "recipients[]": ["99"],
+      message_title: ["Ερώτηση"],
+      body: ["<p>Καλησπέρα,<br>τι ισχύει για &lt;b&gt;το project&lt;/b&gt;;</p>"],
+      mailing: ["1"],
+      submit: ["Αποστολή"],
+    });
+    expect(counted()).toEqual([]);
+  });
+
+  it("refuses a recipient eClass does not offer, and sends nothing", async () => {
+    const res = await call("/api/messages", {
+      method: "POST",
+      body: JSON.stringify({ courseCode: "TMC106", recipients: ["4242"], subject: "x", body: "y", mailing: false }),
+    });
+    expect(res.status).toBe(422);
+    expect(fake.posted.some((p) => p.url.includes("message_submit.php"))).toBe(false);
+  });
+
+  it("answers a message through its reply box: to the sender, Re: subject, the message quoted below", async () => {
+    const res = await call("/api/messages/43035/reply", { method: "POST", body: JSON.stringify({ body: "Ευχαριστώ!", mailing: false }) });
+    expect(res.status).toBe(200);
+    const submit = fake.posted.find((p) => p.url.endsWith("/modules/message/message_submit.php"));
+    expect(submit?.fields).toMatchObject({
+      token: ["tok-reply"],
+      course: ["TMC106"],
+      "recipients[]": ["99"],
+      message_title: ["Re: Ερωτηματολόγιο"],
+      body: ["<p>Ευχαριστώ!</p><br><hr align='left' width='70%'><div>Γεια</div>"],
+      submit: ["Καταχώρηση"],
+    });
+    expect(submit?.fields.mailing).toBeUndefined();
+    expect(counted()).toEqual([]);
+  });
+
+  it("never sends a message on its own: the assistant and the background check are refused", async () => {
+    for (const who of ["agent", "background"] as const) {
+      await expect(
+        origin.withOrigin(who, () =>
+          connector.getConnectorForUser(user()).sendMessage({ courseCode: "TMC106", recipients: ["99"], subject: "x", text: "y", mailing: false }),
+        ),
+      ).rejects.toThrow();
+    }
+    expect(fake.posted.some((p) => p.url.includes("message_submit.php"))).toBe(false);
   });
 });

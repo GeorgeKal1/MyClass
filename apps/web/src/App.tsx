@@ -3,10 +3,10 @@ import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
   Bell,
+  BellRing,
   BookOpen,
   Calendar,
   ChartNoAxesColumn,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -22,15 +22,20 @@ import {
   House as HomeIcon,
   KeyRound,
   LogOut,
+  Check,
   Mail,
+  SquarePen,
   Megaphone,
+  Menu,
   Monitor,
   Moon,
+  NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   RefreshCw,
   Search,
-  Send,
   Sparkle,
   Star,
   Settings,
@@ -48,7 +53,6 @@ import type {
   Assignment,
   CatalogCourse,
   PortalWarning,
-  ChatMessage,
   Course,
   DepartmentInfo,
   DocNode,
@@ -57,6 +61,8 @@ import type {
   Lang,
   Me,
   Message,
+  Note,
+  NoteLink,
   NotificationItem,
   ThemePref,
   UserSettings,
@@ -72,11 +78,15 @@ import {
   DocumentSummaryButton,
   relativeDue,
 } from "./features";
-import { courseColor } from "./ui";
-import { AiBot, BumpBadge, DrawCheck, FloatingIcons, NavIcon, setAiMood, type NavAnim } from "./motion";
+import { courseColor, IconButton, LogoToggle } from "./ui";
+import { AiBot, BumpBadge, FloatingIcons, NavIcon, type NavAnim } from "./motion";
 import { StatsView } from "./stats";
 import { StudyButton } from "./study";
 import { aiReadable, DocumentViewer, type DocTab } from "./docviewer";
+import { linkLabel, noteTitle, NotesView, useNotes } from "./notes";
+import { ComposeMessage, ReplyBox } from "./compose";
+import { AssistantView } from "./assistant";
+import { stripDrawings } from "./sketch";
 import { rubberBand } from "./gestures";
 import {
   DepartmentStep,
@@ -90,10 +100,12 @@ import {
 import { InstallAppPrompt, IosInstallSheet, isInstalledApp, promptInstall, useCanInstall } from "./install";
 import { isIos } from "./ios";
 
-type Tab = "home" | "courses" | "inbox" | "assistant" | "stats" | "settings";
-const TAB_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "stats", "settings"];
-/** Pages a horizontal swipe moves between: the phone's bottom bar (Settings sits in the top bar). */
-const SWIPE_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "stats"];
+type Tab = "home" | "courses" | "inbox" | "assistant" | "notes" | "stats" | "settings";
+const TAB_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "notes", "stats", "settings"];
+/** Pages a horizontal swipe moves between: the phone's bottom bar (My stats and Settings sit in the top bar's menu). */
+const SWIPE_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "notes"];
+/** PC: the sidebar folded to a strip of icons, remembered on this device. */
+const NAV_COLLAPSED_KEY = "myclass.navCollapsed";
 type CourseSubTab = "announcements" | "documents" | "starred" | "assignments" | "info";
 const COURSE_SUB_TABS: CourseSubTab[] = ["announcements", "documents", "starred", "assignments", "info"];
 
@@ -101,17 +113,22 @@ interface Route {
   tab: Tab;
   course: string | null;
   sub: CourseSubTab;
+  /** The note open in Notes. */
+  note: string | null;
 }
 
 /** URL <-> view state, so the browser/Android back button and notification links work. */
 function routeFromLocation(): Route {
   const parts = window.location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const tab = (TAB_ORDER as string[]).includes(parts[0] ?? "") ? (parts[0] as Tab) : "home";
-  const subParam = new URLSearchParams(window.location.search).get("tab") as CourseSubTab | null;
+  const params = new URLSearchParams(window.location.search);
+  const subParam = params.get("tab") as CourseSubTab | null;
+  const noteParam = params.get("note");
   return {
     tab,
     course: tab === "courses" && parts[1] ? parts[1] : null,
     sub: subParam && COURSE_SUB_TABS.includes(subParam) ? subParam : "documents",
+    note: tab === "notes" && noteParam ? noteParam : null,
   };
 }
 
@@ -240,17 +257,18 @@ function launchRoute(): Route {
   const resuming = Date.now() - lastSeen < RESUME_WINDOW_MS;
   if (route.course) {
     const start: Route = resuming
-      ? { tab: "courses", course: null, sub: "documents" }
-      : { tab: "home", course: null, sub: "documents" };
+      ? { tab: "courses", course: null, sub: "documents", note: null }
+      : { tab: "home", course: null, sub: "documents", note: null };
     window.history.replaceState(null, "", pathForRoute(start));
     return start;
   }
   if (route.tab === "home" || resuming) return route;
   window.history.replaceState(null, "", "/");
-  return { tab: "home", course: null, sub: "documents" };
+  return { tab: "home", course: null, sub: "documents", note: null };
 }
 
 function pathForRoute(r: Route): string {
+  if (r.tab === "notes") return r.note ? `/notes?note=${encodeURIComponent(r.note)}` : "/notes";
   if (r.tab === "courses" && r.course) {
     return `/courses/${encodeURIComponent(r.course)}${r.sub !== "documents" ? `?tab=${r.sub}` : ""}`;
   }
@@ -419,6 +437,29 @@ function Workspace({
   const [selectedCourseCode, setSelectedCourseCode] = useState<string | null>(initialRoute.course);
   const [coursesInitialViewMode, setCoursesInitialViewMode] = useState<"enrolled" | "all">("enrolled");
   const [courseSubTab, setCourseSubTab] = useState<CourseSubTab>(initialRoute.sub);
+  /** The note open in Notes: in the address, so Back closes a note opened from the list on a phone. */
+  const [noteId, setNoteId] = useState<string | null>(initialRoute.note);
+  /** The next change of note adds a history entry instead of replacing the current one. */
+  const notePush = useRef(false);
+  /** The open note has a history entry of its own (opened from the list on a phone): Back closes it. */
+  const notePushedEntry = useRef(false);
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(NAV_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_COLLAPSED_KEY, navCollapsed ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  }, [navCollapsed]);
+  /** Once: Notes opens the file beside the note (the Notes button in a course file's window). */
+  const [notesSide, setNotesSide] = useState<"file" | "chat" | null>(null);
+  const notesStore = useNotes();
 
   // Mobile horizontal swipe navigation state
   const touchStartRef = useRef<{
@@ -702,20 +743,25 @@ function Workspace({
   // After a popstate the URL already matches the new state, so nothing is pushed.
   const inAppHistoryRef = useRef(0);
   useEffect(() => {
-    const path = pathForRoute({ tab, course: selectedCourseCode, sub: courseSubTab });
+    const path = pathForRoute({ tab, course: selectedCourseCode, sub: courseSubTab, note: noteId });
     const current = window.location.pathname + window.location.search;
+    const pushNote = notePush.current;
+    notePush.current = false;
     if (path === current) return;
     // Switching sub-tabs inside the same course replaces the entry instead of stacking them
     const sameCourse =
       selectedCourseCode !== null &&
       window.location.pathname === `/courses/${encodeURIComponent(selectedCourseCode)}`;
-    if (sameCourse) {
+    // Moving between notes replaces it too, except a note opened from the list on a phone (Back closes it)
+    const sameNotes = tab === "notes" && window.location.pathname === "/notes" && !pushNote;
+    notePushedEntry.current = tab === "notes" && noteId !== null && pushNote;
+    if (sameCourse || sameNotes) {
       window.history.replaceState(null, "", path);
     } else {
       window.history.pushState(null, "", path);
       inAppHistoryRef.current += 1;
     }
-  }, [tab, selectedCourseCode, courseSubTab]);
+  }, [tab, selectedCourseCode, courseSubTab, noteId]);
 
   /** Back inside the app; if the page was opened directly (no in-app history), go to the list. */
   const goBack = useCallback(() => {
@@ -735,6 +781,8 @@ function Workspace({
       setTab(r.tab);
       setSelectedCourseCode(r.course);
       setCourseSubTab(r.sub);
+      setNoteId(r.note);
+      notePushedEntry.current = false;
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -810,6 +858,32 @@ function Workspace({
     [tab],
   );
 
+  /** "Notes" in a course file's window: that file's note (a new one the first time), with the file beside it. */
+  const takeNotesOn = (link: Extract<NoteLink, { kind: "file" }>) => {
+    const existing = notesStore.notes.find(
+      (n) => n.link?.kind === "file" && n.link.courseCode === link.courseCode && n.link.path === link.path,
+    );
+    const note = existing ?? notesStore.create({ link });
+    setNoteId(note.id);
+    setNotesSide("file");
+    navigateTab("notes");
+  };
+
+  /** A note the assistant wrote, or a note's reminder: Notes opens on it. */
+  const openNoteFromChat = (id: string) => {
+    setQuickChatOpen(false);
+    setNoteId(id);
+    navigateTab("notes");
+  };
+
+  /** Phones: from a note back to the list (a swipe, or the Notes tab again). */
+  const closeNote = () => {
+    if (notePushedEntry.current) window.history.back();
+    else setNoteId(null);
+  };
+  /** A note open on a phone is a page inside Notes, like a course inside Courses: a swipe right closes it. */
+  const noteOpenOnPhone = () => tab === "notes" && noteId !== null && !window.matchMedia("(min-width: 1024px)").matches;
+
   // Mobile horizontal swipe between pages: the page follows the finger, and a quick
   // flick or a drag past ~22% of the screen width switches page.
   const goBackOrPrev = () => {
@@ -817,12 +891,16 @@ function Workspace({
       goBack();
       return;
     }
+    if (noteOpenOnPhone()) {
+      closeNote();
+      return;
+    }
     const idx = SWIPE_ORDER.indexOf(tab);
     if (idx > 0) navigateTab(SWIPE_ORDER[idx - 1], "right");
   };
   const goNext = () => {
     const idx = SWIPE_ORDER.indexOf(tab);
-    if (selectedCourseCode === null && idx >= 0 && idx < SWIPE_ORDER.length - 1) {
+    if (selectedCourseCode === null && !noteOpenOnPhone() && idx >= 0 && idx < SWIPE_ORDER.length - 1) {
       navigateTab(SWIPE_ORDER[idx + 1], "left");
     }
   };
@@ -832,7 +910,7 @@ function Workspace({
     const target = e.target as HTMLElement | null;
     let ignore = false;
     if (target) {
-      if (target.closest('input, textarea, select, [data-no-swipe="true"]')) {
+      if (target.closest('input, textarea, select, [contenteditable="plaintext-only"], [data-no-swipe="true"]')) {
         ignore = true;
       } else {
         // Let horizontally scrollable areas (tab strips, tables) scroll instead of switching page
@@ -871,7 +949,7 @@ function Workspace({
     const atEdge =
       idx < 0 ||
       (dx > 0 && idx === 0 && selectedCourseCode === null) ||
-      (dx < 0 && (idx === SWIPE_ORDER.length - 1 || selectedCourseCode !== null));
+      (dx < 0 && (idx === SWIPE_ORDER.length - 1 || selectedCourseCode !== null || noteOpenOnPhone()));
     setPageOffset(atEdge ? rubberBand(dx, window.innerWidth) : dx * 0.85);
   };
 
@@ -912,7 +990,7 @@ function Workspace({
 
     const idx = SWIPE_ORDER.indexOf(tab);
     const canGo =
-      selectedCourseCode !== null ? dx > 0 : idx >= 0 && (dx > 0 ? idx > 0 : idx < SWIPE_ORDER.length - 1);
+      selectedCourseCode !== null || noteOpenOnPhone() ? dx > 0 : idx >= 0 && (dx > 0 ? idx > 0 : idx < SWIPE_ORDER.length - 1);
     const far = Math.abs(dx) > window.innerWidth * 0.22;
     const flick = Math.abs(releaseVelocity) > 450 && Math.abs(dx) > 30 && Math.sign(releaseVelocity) === Math.sign(dx);
     if (canGo && (far || flick)) {
@@ -931,124 +1009,169 @@ function Workspace({
     courses: tr("navCourses"),
     inbox: tr("navInbox"),
     assistant: tr("navAssistant"),
+    notes: tr("navNotes"),
     stats: tr("navStats"),
     settings: tr("navSettings"),
   };
 
+  const navItems: Array<{ tab: Tab; icon: React.ReactNode; label: string; anim: NavAnim; badge?: number; onClick: () => void }> = [
+    { tab: "home", icon: <HomeIcon className="w-4 h-4" />, label: tr("navHome"), anim: "home", onClick: () => navigateTab("home") },
+    {
+      tab: "courses",
+      icon: <BookOpen className="w-4 h-4" />,
+      label: tr("navCourses"),
+      anim: "courses",
+      badge: enrolledCount || undefined,
+      onClick: () => navigateTab("courses", null, "enrolled"),
+    },
+    { tab: "inbox", icon: <Bell className="w-4 h-4" />, label: tr("navInbox"), anim: "inbox", badge: inboxBadge || undefined, onClick: () => navigateTab("inbox") },
+    { tab: "assistant", icon: <AiBot className="w-4 h-4" />, label: tr("navAssistant"), anim: "assistant", onClick: () => navigateTab("assistant") },
+    { tab: "notes", icon: <NotebookPen className="w-4 h-4" />, label: tr("navNotes"), anim: "notes", onClick: () => navigateTab("notes") },
+    { tab: "stats", icon: <ChartNoAxesColumn className="w-4 h-4" />, label: tr("navStats"), anim: "stats", onClick: () => navigateTab("stats") },
+  ];
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[var(--bg)] text-[var(--text)]">
-      {/* Desktop sidebar: brand + quick actions on top, navigation, account at the bottom */}
-      <aside className="hidden md:flex md:w-[calc(15rem+env(safe-area-inset-left))] md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-3 py-4 select-none z-30 [@media(max-height:520px)]:overflow-y-auto">
-        <div className="flex items-center justify-between gap-2 px-1.5 mb-5">
-          <button
-            onClick={() => navigateTab("home")}
-            className="flex items-center gap-2 text-left cursor-pointer min-w-0"
-          >
-            <Logo size={30} />
-            <span className="font-display text-[17px] leading-none">myClass</span>
-          </button>
-          <div className="flex items-center gap-0.5">
-            <IconButton label={syncing ? tr("syncing") : tr("syncNow")} onClick={() => void syncNow()} disabled={syncing}>
-              <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin text-[var(--accent)]" : ""}`} />
-            </IconButton>
-            <NotificationsBell
-              lang={lang}
-              notifications={notifications}
-              setNotifications={setNotifications}
-              onOpenCourse={(code) => openCourse(code, "announcements")}
-              placement="sidebar"
-            />
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          aria-keyshortcuts="Control+K Meta+K"
-          className="mb-3 w-full flex items-center justify-between gap-2 min-h-10 px-3 rounded-lg border border-[var(--border)] text-sm text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
-        >
-          <span className="flex items-center gap-2">
-            <Search className="w-4 h-4" aria-hidden />
-            <span>{lang === "el" ? "Αναζήτηση" : "Search"}</span>
-          </span>
-          <kbd className="text-xs font-sans text-[var(--muted)]">Ctrl K</kbd>
-        </button>
-
-        <nav className="space-y-1 flex-1">
-          <NavButton
-            icon={<HomeIcon className="w-4 h-4" />}
-            label={tr("navHome")}
-            anim="home"
-            active={tab === "home"}
-            onClick={() => navigateTab("home")}
-          />
-          <NavButton
-            icon={<BookOpen className="w-4 h-4" />}
-            label={tr("navCourses")}
-            anim="courses"
-            badge={enrolledCount || undefined}
-            active={tab === "courses"}
-            onClick={() => navigateTab("courses", null, "enrolled")}
-          />
-          <NavButton
-            icon={<Bell className="w-4 h-4" />}
-            label={tr("navInbox")}
-            anim="inbox"
-            badge={inboxBadge || undefined}
-            active={tab === "inbox"}
-            onClick={() => navigateTab("inbox")}
-          />
-          <NavButton
-            icon={<AiBot className="w-4 h-4" />}
-            label={tr("navAssistant")}
-            anim="assistant"
-            active={tab === "assistant"}
-            onClick={() => navigateTab("assistant")}
-          />
-          <NavButton
-            icon={<ChartNoAxesColumn className="w-4 h-4" />}
-            label={tr("navStats")}
-            anim="stats"
-            active={tab === "stats"}
-            onClick={() => navigateTab("stats")}
-          />
-        </nav>
-
-        {/* Account: name, theme and settings */}
-        <div
-          className={`mt-3 px-2 py-2 rounded-xl flex items-center gap-1 ${
-            tab === "settings" ? "bg-[var(--accent-soft)]" : "bg-[var(--surface-2)]"
-          }`}
-        >
-          <div className="min-w-0 flex-1 px-0.5">
-            <div className="text-[13px] font-medium truncate leading-tight" title={me.displayName}>
-              {me.displayName}
+      {/* Desktop sidebar: brand + quick actions on top, navigation, account at the bottom. It folds to a strip of icons */}
+      <aside
+        className={`hidden md:flex ${
+          navCollapsed ? "md:w-[calc(4.5rem+env(safe-area-inset-left))] items-center" : "md:w-[calc(15rem+env(safe-area-inset-left))]"
+        } md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-3 py-4 select-none z-30 [@media(max-height:520px)]:overflow-y-auto`}
+      >
+        {navCollapsed ? (
+          <>
+            <div className="mb-4">
+              <LogoToggle
+                label={lang === "el" ? "Ανάπτυξη πλευρικής στήλης" : "Expand the sidebar"}
+                icon={<PanelLeftOpen className="w-4 h-4" />}
+                tooltipSide="right"
+                onClick={() => setNavCollapsed(false)}
+              />
             </div>
-            <div className="text-xs text-[var(--muted)] truncate leading-tight mt-0.5">{me.username}</div>
-          </div>
-          <IconButton
-            label={tr("themeLabel")}
-            tooltipSide="top"
-            onClick={async () => {
-              const res = await api.patchSettings({ theme: theme === "dark" ? "light" : "dark" });
-              setMe(res.me);
-            }}
-          >
-            {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </IconButton>
-          <IconButton
-            label={tr("navSettings")}
-            tooltipSide="top"
-            active={tab === "settings"}
-            onClick={() => navigateTab("settings")}
-          >
-            <Settings className="w-4 h-4" />
-          </IconButton>
-        </div>
+            <div className="flex flex-col items-center gap-0.5 mb-4">
+              <IconButton label={syncing ? tr("syncing") : tr("syncNow")} tooltipSide="right" onClick={() => void syncNow()} disabled={syncing}>
+                <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin text-[var(--accent)]" : ""}`} />
+              </IconButton>
+              <NotificationsBell
+                lang={lang}
+                notifications={notifications}
+                setNotifications={setNotifications}
+                onOpenCourse={(code) => openCourse(code, "announcements")}
+                placement="sidebar"
+              />
+              <IconButton label={lang === "el" ? "Αναζήτηση (Ctrl K)" : "Search (Ctrl K)"} tooltipSide="right" onClick={() => setPaletteOpen(true)}>
+                <Search className="w-4 h-4" />
+              </IconButton>
+            </div>
+            <nav className="flex-1 flex flex-col items-center gap-1">
+              {navItems.map((n) => (
+                <NavButton key={n.tab} collapsed icon={n.icon} label={n.label} anim={n.anim} badge={n.badge} active={tab === n.tab} onClick={n.onClick} />
+              ))}
+            </nav>
+            <div className="mt-3 flex flex-col items-center gap-0.5">
+              <IconButton
+                label={tr("themeLabel")}
+                tooltipSide="right"
+                onClick={async () => {
+                  const res = await api.patchSettings({ theme: theme === "dark" ? "light" : "dark" });
+                  setMe(res.me);
+                }}
+              >
+                {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </IconButton>
+              <IconButton label={tr("navSettings")} tooltipSide="right" active={tab === "settings"} onClick={() => navigateTab("settings")}>
+                <Settings className="w-4 h-4" />
+              </IconButton>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2 px-1.5 mb-5">
+              <div className="flex items-center gap-2 min-w-0">
+                <LogoToggle
+                  label={lang === "el" ? "Σύμπτυξη πλευρικής στήλης" : "Collapse the sidebar"}
+                  icon={<PanelLeftClose className="w-4 h-4" />}
+                  tooltipSide="bottom-start"
+                  onClick={() => setNavCollapsed(true)}
+                />
+                <button type="button" onClick={() => navigateTab("home")} className="text-left cursor-pointer min-w-0 truncate">
+                  <span className="font-display text-[17px] leading-none">myClass</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-0.5">
+                <IconButton label={syncing ? tr("syncing") : tr("syncNow")} onClick={() => void syncNow()} disabled={syncing}>
+                  <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin text-[var(--accent)]" : ""}`} />
+                </IconButton>
+                <NotificationsBell
+                  lang={lang}
+                  notifications={notifications}
+                  setNotifications={setNotifications}
+                  onOpenCourse={(code) => openCourse(code, "announcements")}
+                  placement="sidebar"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-keyshortcuts="Control+K Meta+K"
+              className="mb-3 w-full flex items-center justify-between gap-2 min-h-10 px-3 rounded-lg border border-[var(--border)] text-sm text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Search className="w-4 h-4" aria-hidden />
+                <span>{lang === "el" ? "Αναζήτηση" : "Search"}</span>
+              </span>
+              <kbd className="text-xs font-sans text-[var(--muted)]">Ctrl K</kbd>
+            </button>
+
+            <nav className="space-y-1 flex-1">
+              {navItems.map((n) => (
+                <NavButton key={n.tab} icon={n.icon} label={n.label} anim={n.anim} badge={n.badge} active={tab === n.tab} onClick={n.onClick} />
+              ))}
+            </nav>
+
+            {/* Account: name, theme and settings */}
+            <div
+              className={`mt-3 px-2 py-2 rounded-xl flex items-center gap-1 ${
+                tab === "settings" ? "bg-[var(--accent-soft)]" : "bg-[var(--surface-2)]"
+              }`}
+            >
+              <div className="min-w-0 flex-1 px-0.5">
+                <div className="text-[13px] font-medium truncate leading-tight" title={me.displayName}>
+                  {me.displayName}
+                </div>
+                <div className="text-xs text-[var(--muted)] truncate leading-tight mt-0.5">{me.username}</div>
+              </div>
+              <IconButton
+                label={tr("themeLabel")}
+                tooltipSide="top"
+                onClick={async () => {
+                  const res = await api.patchSettings({ theme: theme === "dark" ? "light" : "dark" });
+                  setMe(res.me);
+                }}
+              >
+                {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </IconButton>
+              <IconButton
+                label={tr("navSettings")}
+                tooltipSide="top"
+                active={tab === "settings"}
+                onClick={() => navigateTab("settings")}
+              >
+                <Settings className="w-4 h-4" />
+              </IconButton>
+            </div>
+          </>
+        )}
       </aside>
 
       {/* Main Content Wrapper */}
-      <div className="flex-1 min-w-0 md:pl-[calc(15rem+env(safe-area-inset-left))] md:pr-[env(safe-area-inset-right)] flex flex-col min-h-screen pb-[calc(6rem+max(0px,env(safe-area-inset-bottom)-0.45rem))] md:pb-0">
+      <div
+        className={`flex-1 min-w-0 ${
+          navCollapsed ? "md:pl-[calc(4.5rem+env(safe-area-inset-left))]" : "md:pl-[calc(15rem+env(safe-area-inset-left))]"
+        } md:pr-[env(safe-area-inset-right)] flex flex-col min-h-screen pb-[calc(6rem+max(0px,env(safe-area-inset-bottom)-0.45rem))] md:pb-0`}
+      >
         {/* Phone top bar (desktop has everything in the sidebar) */}
         <header className="md:hidden sticky top-0 z-20 backdrop-blur-md bg-[var(--bg)]/85 border-b border-[var(--border)] px-4 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -1081,9 +1204,7 @@ function Workspace({
               onOpenCourse={(code) => openCourse(code, "announcements")}
               placement="header"
             />
-            <IconButton label={tr("navSettings")} active={tab === "settings"} onClick={() => navigateTab("settings")}>
-              <Settings className="w-4 h-4" />
-            </IconButton>
+            <MoreMenu lang={lang} tab={tab} labels={tabLabels} onGo={(next) => navigateTab(next)} />
           </div>
         </header>
 
@@ -1103,10 +1224,15 @@ function Workspace({
             courses={courses}
             announcements={announcements}
             assignments={assignments}
+            notes={notesStore.notes}
             tabLabels={tabLabels}
             onClose={() => setPaletteOpen(false)}
             onGoTab={(next) => navigateTab(next)}
             onOpenCourse={(code, sub, id) => openCourse(code, sub, id)}
+            onOpenNote={(id) => {
+              setNoteId(id);
+              navigateTab("notes");
+            }}
           />
         )}
 
@@ -1115,13 +1241,15 @@ function Workspace({
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          className="flex-1 flex flex-col px-4 sm:px-5 md:px-8 py-4 md:py-5 max-w-6xl w-full mx-auto overflow-x-hidden touch-pan-y"
+          className={`flex-1 flex flex-col px-4 sm:px-5 md:px-8 py-4 md:py-5 w-full mx-auto touch-pan-y ${
+            tab === "notes" ? "max-w-[1600px] overflow-x-clip" : "max-w-6xl overflow-x-hidden"
+          }`}
         >
           <div
             ref={pageRef}
             key={`${tab}-${selectedCourseCode ?? "root"}`}
             className={[
-              (tab === "courses" && !activeCourse) || tab === "inbox" ? "flex-1 flex flex-col" : "",
+              (tab === "courses" && !activeCourse) || tab === "inbox" || tab === "notes" ? "flex-1 flex flex-col" : "",
               slideDir === "left"
                 ? "animate-slide-left"
                 : slideDir === "right"
@@ -1188,6 +1316,18 @@ function Workspace({
                 onToggleStar={(code, node, folder) => void toggleStar(code, node, folder)}
                 focusAssignmentId={focusAssignmentId}
                 onOpenInbox={() => navigateTab("inbox", "left")}
+                onTakeNotes={(node, folder) =>
+                  takeNotesOn({
+                    kind: "file",
+                    courseCode: activeCourse.code,
+                    courseTitle: activeCourse.title,
+                    path: node.path,
+                    name: node.name,
+                    ...(folder ? { folder } : {}),
+                    ...(node.size !== undefined ? { size: node.size } : {}),
+                    ...(node.date ? { date: node.date } : {}),
+                  })
+                }
                 onBack={goBack}
                 onEnrolledOrUnenrolled={async () => {
                   await refreshAllData();
@@ -1199,6 +1339,7 @@ function Workspace({
             {tab === "inbox" && (
               <InboxView
                 lang={lang}
+                courses={courses}
                 messages={messages}
                 setMessages={setMessages}
                 announcements={announcements}
@@ -1206,6 +1347,8 @@ function Workspace({
                 notifications={notifications}
                 setNotifications={setNotifications}
                 onOpenNotification={(n) => {
+                  const noteId = n.kind === "reminder" && n.route ? new URL(n.route, window.location.origin).searchParams.get("note") : null;
+                  if (noteId) return openNoteFromChat(noteId);
                   if (!n.courseCode) return;
                   openCourse(n.courseCode, n.kind === "assignment" || n.kind === "deadline" ? "assignments" : "announcements");
                 }}
@@ -1214,7 +1357,34 @@ function Workspace({
             )}
 
             {tab === "assistant" && (
-              <AssistantView lang={lang} onActionCompleted={refreshAllData} />
+              <AssistantView
+                lang={lang}
+                onActionCompleted={refreshAllData}
+                notes={notesStore.notes}
+                courses={courses}
+                starredFiles={starredFiles}
+                onNotesChanged={() => void notesStore.refresh(true)}
+                onOpenNote={openNoteFromChat}
+              />
+            )}
+
+            {tab === "notes" && (
+              <NotesView
+                lang={lang}
+                store={notesStore}
+                courses={courses}
+                assignments={assignments}
+                starredFiles={starredFiles}
+                selectedId={noteId}
+                onSelect={(id, push) => {
+                  notePush.current = Boolean(push);
+                  setNoteId(id);
+                }}
+                openSide={notesSide}
+                onSideOpened={() => setNotesSide(null)}
+                onMeChanged={setMe}
+                pushOn={pushOn}
+              />
             )}
 
             {tab === "stats" && <StatsView lang={lang} />}
@@ -1233,8 +1403,8 @@ function Workspace({
         </main>
       </div>
 
-      {/* Floating Quick AI Button (when not on the Assistant tab) */}
-      {tab !== "assistant" && (
+      {/* Floating Quick AI Button (not on the Assistant tab, and not in Notes, which has its own chat) */}
+      {tab !== "assistant" && tab !== "notes" && (
         <>
           <button
             onClick={() => setQuickChatOpen((o) => !o)}
@@ -1270,7 +1440,16 @@ function Workspace({
                 </div>
               </div>
               <div className="flex-1 overflow-hidden p-3">
-                <AssistantView compact lang={lang} onActionCompleted={refreshAllData} />
+                <AssistantView
+                  compact
+                  lang={lang}
+                  onActionCompleted={refreshAllData}
+                  notes={notesStore.notes}
+                  courses={courses}
+                  starredFiles={starredFiles}
+                  onNotesChanged={() => void notesStore.refresh(true)}
+                  onOpenNote={openNoteFromChat}
+                />
               </div>
             </div>
           )}
@@ -1313,11 +1492,12 @@ function Workspace({
           onClick={() => navigateTab("assistant")}
         />
         <MobileTab
-          icon={<ChartNoAxesColumn className="w-5 h-5" />}
-          label={tr("navStats")}
-          anim="stats"
-          active={tab === "stats"}
-          onClick={() => navigateTab("stats")}
+          icon={<NotebookPen className="w-5 h-5" />}
+          label={tr("navNotes")}
+          anim="notes"
+          active={tab === "notes"}
+          // Notes again, from a note: back to the list
+          onClick={() => (tab === "notes" ? closeNote() : navigateTab("notes"))}
         />
       </nav>
     </div>
@@ -1349,26 +1529,31 @@ type PaletteHit =
   | { kind: "page"; key: string; label: string; tab: Tab }
   | { kind: "course"; key: string; label: string; detail?: string; code: string }
   | { kind: "announcement"; key: string; label: string; detail?: string; code: string }
-  | { kind: "deadline"; key: string; label: string; detail?: string; code: string; id: string };
+  | { kind: "deadline"; key: string; label: string; detail?: string; code: string; id: string }
+  | { kind: "note"; key: string; label: string; detail?: string; id: string };
 
 function CommandPalette({
   lang,
   courses,
   announcements,
   assignments,
+  notes,
   tabLabels,
   onClose,
   onGoTab,
   onOpenCourse,
+  onOpenNote,
 }: {
   lang: Lang;
   courses: Course[];
   announcements: Announcement[];
   assignments: Assignment[];
+  notes: Note[];
   tabLabels: Record<Tab, string>;
   onClose: () => void;
   onGoTab: (tab: Tab) => void;
   onOpenCourse: (code: string, sub: CourseSubTab, assignmentId?: string) => void;
+  onOpenNote: (id: string) => void;
 }) {
   const el = lang === "el";
   const [q, setQ] = useState("");
@@ -1408,8 +1593,26 @@ function CommandPalette({
         code: a.courseCode,
         id: a.id,
       }));
-    return [...pages, ...cs, ...dls, ...anns];
-  }, [q, courses, announcements, assignments, tabLabels, lang]);
+    const ns: PaletteHit[] = needle
+      ? notes
+          .filter((n) => has(n.title, stripDrawings(n.body).slice(0, 5000), n.link ? linkLabel(n.link) : undefined, n.link?.courseTitle))
+          .slice(0, 6)
+          .map((n) => ({
+            kind: "note",
+            key: `n-${n.id}`,
+            label: noteTitle(n, lang),
+            detail: n.link
+              ? n.link.kind === "course"
+                ? linkLabel(n.link)
+                : `${linkLabel(n.link)} · ${n.link.courseTitle ?? n.link.courseCode}`
+              : el
+                ? "Προσωπική σημείωση"
+                : "Personal note",
+            id: n.id,
+          }))
+      : [];
+    return [...pages, ...cs, ...dls, ...ns, ...anns];
+  }, [q, courses, announcements, assignments, notes, tabLabels, lang, el]);
 
   useEffect(() => setActive(0), [q]);
 
@@ -1419,6 +1622,7 @@ function CommandPalette({
     if (h.kind === "page") onGoTab(h.tab);
     else if (h.kind === "course") onOpenCourse(h.code, "documents");
     else if (h.kind === "announcement") onOpenCourse(h.code, "announcements");
+    else if (h.kind === "note") onOpenNote(h.id);
     else onOpenCourse(h.code, "assignments", h.id);
   };
 
@@ -1426,10 +1630,11 @@ function CommandPalette({
     page: el ? "Σελίδες" : "Pages",
     course: el ? "Μαθήματα" : "Courses",
     deadline: el ? "Προθεσμίες" : "Deadlines",
+    note: el ? "Σημειώσεις" : "Notes",
     announcement: el ? "Ανακοινώσεις" : "Announcements",
   };
   const icon = (k: PaletteHit["kind"]) =>
-    k === "page" ? <ArrowUpRight className="w-4 h-4" /> : k === "course" ? <BookOpen className="w-4 h-4" /> : k === "deadline" ? <Clock className="w-4 h-4" /> : <Megaphone className="w-4 h-4" />;
+    k === "page" ? <ArrowUpRight className="w-4 h-4" /> : k === "course" ? <BookOpen className="w-4 h-4" /> : k === "deadline" ? <Clock className="w-4 h-4" /> : k === "note" ? <NotebookPen className="w-4 h-4" /> : <Megaphone className="w-4 h-4" />;
 
   return createPortal(
     <div
@@ -1449,7 +1654,7 @@ function CommandPalette({
             aria-controls={listId}
             aria-activedescendant={hits[active] ? `${listId}-${active}` : undefined}
             aria-autocomplete="list"
-            aria-label={el ? "Αναζήτηση σε μαθήματα, ανακοινώσεις και προθεσμίες" : "Search courses, announcements and deadlines"}
+            aria-label={el ? "Αναζήτηση σε μαθήματα, ανακοινώσεις, προθεσμίες και σημειώσεις" : "Search courses, announcements, deadlines and notes"}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -1467,7 +1672,7 @@ function CommandPalette({
                 choose(hits[active]);
               }
             }}
-            placeholder={el ? "Μάθημα, ανακοίνωση, προθεσμία ή σελίδα…" : "Course, announcement, deadline or page…"}
+            placeholder={el ? "Μάθημα, προθεσμία, σημείωση ή σελίδα…" : "Course, deadline, note or page…"}
             className="flex-1 min-w-0 min-h-14 bg-transparent text-base outline-none placeholder:text-[var(--muted)]"
           />
           <kbd className="hidden sm:inline text-xs text-[var(--muted)] border border-[var(--border)] rounded px-1.5 py-0.5 font-sans">Esc</kbd>
@@ -1511,6 +1716,72 @@ function CommandPalette({
       </div>
     </div>,
     document.body,
+  );
+}
+
+/* ================================================================== */
+/* Phones: the top bar's menu, with the pages the bottom bar has no    */
+/* room for (My stats, Settings)                                       */
+/* ================================================================== */
+
+function MoreMenu({ lang, tab, labels, onGo }: { lang: Lang; tab: Tab; labels: Record<Tab, string>; onGo: (tab: Tab) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const items: Array<[Tab, React.ReactNode]> = [
+    ["stats", <ChartNoAxesColumn key="stats" className="w-4 h-4" />],
+    ["settings", <Settings key="settings" className="w-4 h-4" />],
+  ];
+  return (
+    <div ref={ref} className="relative">
+      <IconButton
+        label={lang === "el" ? "Μενού" : "Menu"}
+        active={open || tab === "stats" || tab === "settings"}
+        expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Menu className="w-4 h-4" />
+      </IconButton>
+      {open && (
+        <div
+          role="menu"
+          className="enter origin-top-right absolute right-0 top-full mt-2 z-30 w-56 p-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg shadow-black/10"
+        >
+          {items.map(([key, icon]) => (
+            <button
+              key={key}
+              role="menuitem"
+              type="button"
+              aria-current={tab === key ? "page" : undefined}
+              onClick={() => {
+                setOpen(false);
+                onGo(key);
+              }}
+              className={`w-full flex items-center gap-3 min-h-11 px-3 rounded-xl text-sm font-medium text-left cursor-pointer ${
+                tab === key ? "bg-[var(--accent-soft)] text-[var(--accent-text)]" : "hover:bg-[var(--surface-2)]"
+              }`}
+            >
+              <span className={tab === key ? "" : "text-[var(--muted)]"}>{icon}</span>
+              {labels[key]}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1624,108 +1895,6 @@ function NotificationsBell({
         </div>
       )}
     </div>
-  );
-}
-
-/** Shared tooltip timing: only the first tooltip waits; while one was shown recently, the next opens at once. */
-const TOOLTIP_DELAY_MS = 500;
-const TOOLTIP_WARM_MS = 600;
-let tooltipWarmUntil = 0;
-
-function IconButton({
-  label,
-  onClick,
-  href,
-  children,
-  disabled,
-  active,
-  tone = "default",
-  pressed,
-  tooltipSide = "bottom",
-}: {
-  label: string;
-  onClick?: () => void;
-  /** A link instead of a button (file downloads). */
-  href?: string;
-  children: React.ReactNode;
-  disabled?: boolean;
-  active?: boolean;
-  /** "danger": turns red on hover (leaving a course). */
-  tone?: "default" | "danger";
-  /** A toggle (pin): says whether it is on. */
-  pressed?: boolean;
-  /** "left": beside the icon, for rows inside clipped cards. */
-  tooltipSide?: "top" | "bottom" | "left";
-}) {
-  const [tip, setTip] = useState<"hidden" | "delayed" | "instant">("hidden");
-  const timer = useRef<number | null>(null);
-  const clear = () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = null;
-  };
-  useEffect(() => clear, []);
-
-  const show = (e: React.PointerEvent) => {
-    if (e.pointerType !== "mouse") return;
-    clear();
-    if (Date.now() < tooltipWarmUntil) setTip("instant");
-    else timer.current = window.setTimeout(() => setTip("delayed"), TOOLTIP_DELAY_MS);
-  };
-  const hide = () => {
-    clear();
-    setTip((cur) => {
-      if (cur !== "hidden") tooltipWarmUntil = Date.now() + TOOLTIP_WARM_MS;
-      return "hidden";
-    });
-  };
-
-  // 40 x 40: a comfortable touch target everywhere
-  const className = `relative inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default ${
-    active
-      ? "text-[var(--accent)] bg-[var(--accent-soft)]"
-      : tone === "danger"
-        ? "text-[var(--muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-        : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]"
-  }`;
-  const tooltip = tip !== "hidden" && (
-    <span
-      role="tooltip"
-      className={`tooltip ${
-        tooltipSide === "left"
-          ? "right-full mr-1.5 top-1/2 -translate-y-1/2"
-          : `left-1/2 -translate-x-1/2 ${tooltipSide === "top" ? "bottom-full mb-2" : "top-full mt-2"}`
-      }`}
-      style={tip === "instant" ? { animation: "none" } : undefined}
-    >
-      {label}
-    </span>
-  );
-
-  if (href) {
-    return (
-      <a href={href} aria-label={label} onClick={hide} onPointerEnter={show} onPointerLeave={hide} className={className}>
-        {children}
-        {tooltip}
-      </a>
-    );
-  }
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={pressed}
-      onClick={() => {
-        hide();
-        onClick?.();
-      }}
-      onPointerEnter={show}
-      onPointerLeave={hide}
-      disabled={disabled}
-      className={className}
-    >
-      {children}
-      {tooltip}
-    </button>
   );
 }
 
@@ -3512,6 +3681,7 @@ function CourseDetailView({
   showToast,
   starred,
   onToggleStar,
+  onTakeNotes,
 }: {
   lang: Lang;
   course: Course;
@@ -3522,6 +3692,8 @@ function CourseDetailView({
   /** This course's starred files, newest first. */
   starred: StarredFile[];
   onToggleStar: (courseCode: string, node: DocNode, folder: string) => void;
+  /** "Notes" in a file's window: the file's note, in Notes, with the file beside it. */
+  onTakeNotes?: (node: DocNode, folder: string) => void;
   announcements: Announcement[];
   assignments: Assignment[];
   /** The course page told which assignments were handed in: Home and the calendar learn it too. */
@@ -3535,13 +3707,19 @@ function CourseDetailView({
   const tr = (k: DictKey) => t(lang, k);
   const { join, dialog: courseCodeDialog, askCode } = useJoinCourse({ lang, showToast, onJoined: onEnrolledOrUnenrolled });
   const [dir, setDirPath] = useState("/");
-  /** Names of the folders from the top down to `dir` */
-  const [dirTrail, setDirTrail] = useState<string[]>([]);
+  /** The folders from the top down to `dir`, with their paths, so any of them opens again from the path bar */
+  const [dirTrail, setDirTrail] = useState<Array<{ path: string; name: string }>>([]);
   const setDir = (path: string, name?: string) => {
     setDirPath(path);
-    setDirTrail((trail) => (path === "/" ? [] : name ? [...trail, name] : trail.slice(0, -1)));
+    setDirTrail((trail) => {
+      if (path === "/") return [];
+      // A folder higher up the path: back to it
+      const at = trail.findIndex((f) => f.path === path);
+      if (at >= 0) return trail.slice(0, at + 1);
+      return name ? [...trail, { path, name }] : trail.slice(0, -1);
+    });
   };
-  const folderLabel = dirTrail.join(" / ");
+  const folderLabel = dirTrail.map((f) => f.name).join(" / ");
   const starredPaths = useMemo(() => new Set(starred.map((f) => f.path)), [starred]);
   const [docs, setDocs] = useState<DocNode[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
@@ -3549,7 +3727,7 @@ function CourseDetailView({
   const [annLoading, setAnnLoading] = useState(false);
   const [openAssignmentId, setOpenAssignmentId] = useState<string | null>(focusAssignmentId ?? null);
   /** The file open in the document window, and which of its tabs */
-  const [viewer, setViewer] = useState<{ node: DocNode; tab: DocTab } | null>(null);
+  const [viewer, setViewer] = useState<{ node: DocNode; tab: DocTab; folder: string } | null>(null);
   // AI file search over the whole course (Documents header, magnifier at the end)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -3759,6 +3937,7 @@ function CourseDetailView({
           initialTab={viewer.tab}
           onClose={() => setViewer(null)}
           onMeChanged={onMeChanged}
+          onTakeNotes={onTakeNotes ? () => onTakeNotes(viewer.node, viewer.folder) : undefined}
         />
       )}
 
@@ -3838,7 +4017,7 @@ function CourseDetailView({
                     detail={[f.folder || (lang === "el" ? "Αρχικός φάκελος" : "Top folder"), formatDocSize(f.size), f.date]
                       .filter(Boolean)
                       .join(" · ")}
-                    onOpen={(tab) => setViewer({ node, tab })}
+                    onOpen={(tab) => setViewer({ node, tab, folder: f.folder ?? "" })}
                     starred
                     onToggleStar={() => onToggleStar(course.code, node, f.folder ?? "")}
                   />
@@ -3935,12 +4114,53 @@ function CourseDetailView({
               </form>
             ) : (
               <>
-                <div className="flex-1 min-w-0 text-xs font-medium truncate">
-                  <span className="text-[var(--muted)]">{tr("rootFolder")}:</span> {folderLabel || "/"}
-                </div>
+                {/* The path: every folder above the open one opens with a tap. A deep path wraps
+                    onto more lines, so on a phone too every folder stays in reach */}
+                <nav aria-label={lang === "el" ? "Διαδρομή φακέλων" : "Folder path"} className="flex-1 min-w-0 -ml-1.5">
+                  <ol className="flex flex-wrap items-center whitespace-nowrap text-xs font-medium">
+                    <li className="shrink-0">
+                      {dirTrail.length ? (
+                        <button
+                          type="button"
+                          onClick={() => setDir("/")}
+                          className="min-h-8 px-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] cursor-pointer"
+                        >
+                          {tr("rootFolder")}
+                        </button>
+                      ) : (
+                        <span aria-current="location" className="inline-flex items-center min-h-8 px-1.5">
+                          {tr("rootFolder")}
+                        </span>
+                      )}
+                    </li>
+                    {dirTrail.map((f, i) => (
+                      // The open folder shortens before anything wraps; the ones above it wrap whole
+                      <li
+                        key={f.path}
+                        className={`flex items-center ${i === dirTrail.length - 1 ? "flex-1 basis-0 min-w-[6rem]" : "min-w-0 max-w-full"}`}
+                      >
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--muted)]" aria-hidden />
+                        {i === dirTrail.length - 1 ? (
+                          <span aria-current="location" title={f.name} className="min-w-0 truncate leading-8 px-1.5">
+                            {f.name}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setDir(f.path)}
+                            title={f.name}
+                            className="min-w-0 max-w-[8rem] sm:max-w-[16rem] truncate min-h-8 px-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] cursor-pointer"
+                          >
+                            {f.name}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </nav>
                 {parentDir && (
                   <button
-                    onClick={() => setDir(parentDir)}
+                    onClick={() => setDir(dirTrail.length > 1 ? dirTrail[dirTrail.length - 2].path : parentDir)}
                     className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-[var(--accent-text)] hover:bg-[var(--surface)] cursor-pointer"
                   >
                     <FolderUp className="w-3.5 h-3.5" />
@@ -3975,7 +4195,7 @@ function CourseDetailView({
                       courseCode={course.code}
                       node={r.node}
                       detail={[r.node.folder || (lang === "el" ? "Αρχικός φάκελος" : "Top folder"), r.why].filter(Boolean).join(" · ")}
-                      onOpen={(tab) => setViewer({ node: r.node, tab })}
+                      onOpen={(tab) => setViewer({ node: r.node, tab, folder: r.node.folder })}
                       starred={starredPaths.has(r.node.path)}
                       onToggleStar={() => onToggleStar(course.code, r.node, r.node.folder)}
                     />
@@ -4014,7 +4234,7 @@ function CourseDetailView({
                     lang={lang}
                     courseCode={course.code}
                     node={node}
-                    onOpen={(tab) => setViewer({ node, tab })}
+                    onOpen={(tab) => setViewer({ node, tab, folder: folderLabel })}
                     starred={starredPaths.has(node.path)}
                     onToggleStar={() => onToggleStar(course.code, node, folderLabel)}
                   />
@@ -4184,6 +4404,8 @@ function feedIcon(kind: NotificationItem["kind"] | "ann") {
       return <FileText className={cls} />;
     case "deadline":
       return <Clock className={cls} />;
+    case "reminder":
+      return <BellRing className={cls} />;
     default:
       return <Bell className={cls} />;
   }
@@ -4191,6 +4413,7 @@ function feedIcon(kind: NotificationItem["kind"] | "ann") {
 
 function InboxView({
   lang,
+  courses,
   messages,
   setMessages,
   announcements,
@@ -4201,6 +4424,8 @@ function InboxView({
   onOpenAnnouncement,
 }: {
   lang: Lang;
+  /** The student's courses: a new message goes to people of one of them. */
+  courses: Course[];
   messages: Message[];
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   announcements: Announcement[];
@@ -4221,6 +4446,14 @@ function InboxView({
   const [feedLimit, setFeedLimit] = useState(FEED_PAGE);
   // Two options at the top; the chosen one shows its own content below
   const [view, setView] = useState<"feed" | "messages">("feed");
+  const [composing, setComposing] = useState(false);
+  /** What eClass said about the message just sent, shown for a few seconds. */
+  const [sentNote, setSentNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!sentNote) return;
+    const t = window.setTimeout(() => setSentNote(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [sentNote]);
 
   /*
    * Announcements and notifications in one list, newest first. A notification about an
@@ -4463,6 +4696,22 @@ function InboxView({
         aria-labelledby="inbox-tab-messages"
         className="flex flex-col min-h-0 flex-1"
       >
+        <div className="mb-2 shrink-0 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setComposing(true)}
+            className="inline-flex items-center gap-2 h-10 px-3.5 rounded-xl text-sm font-medium bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+          >
+            <SquarePen className="w-4 h-4" aria-hidden />
+            {el ? "Νέο μήνυμα" : "New message"}
+          </button>
+          {sentNote && (
+            <span role="status" className="inline-flex items-center gap-1.5 text-sm text-[var(--accent)]">
+              <Check className="w-4 h-4" aria-hidden />
+              {sentNote}
+            </span>
+          )}
+        </div>
         <div id="inbox-messages" className="flex-1 min-h-0 grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-4">
           <div
             className={`${panel} min-h-0 overflow-y-auto divide-y divide-[var(--border)] ${
@@ -4531,344 +4780,14 @@ function InboxView({
                     __html: sanitizeHtml(selected.bodyHtml || selected.preview || ""),
                   }}
                 />
+                <ReplyBox lang={lang} message={selected} />
               </div>
             )}
           </div>
         </div>
       </section>
       )}
-    </div>
-  );
-}
-
-/* ================================================================== */
-/* AI Assistant View (with Tool Badges & Action Confirmation Cards)    */
-/* ================================================================== */
-
-type AssistantStep = {
-  id: number;
-  name: string;
-  status: "running" | "done" | "failed";
-  count?: number;
-  item?: string;
-};
-
-/** "ΑΝΑΛΥΣΗ Ι", "3 results", or "nothing found" after a finished step. */
-function stepDetail(st: AssistantStep, lang: Lang): string {
-  const el = lang === "el";
-  if (st.status === "failed") return el ? "δεν βρέθηκε" : "nothing found";
-  if (st.item) return st.item;
-  if (st.count === undefined) return "";
-  if (st.count === 0) return el ? "τίποτα" : "none";
-  return el ? `${st.count} ${st.count === 1 ? "αποτέλεσμα" : "αποτελέσματα"}` : `${st.count} ${st.count === 1 ? "result" : "results"}`;
-}
-
-function AssistantView({
-  lang,
-  compact = false,
-  onActionCompleted,
-}: {
-  lang: Lang;
-  compact?: boolean;
-  onActionCompleted: () => Promise<void>;
-}) {
-  const tr = (k: DictKey) => t(lang, k);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [streamingText, setStreamingText] = useState("");
-  /** What the assistant is doing right now, one line per tool it runs */
-  const [steps, setSteps] = useState<AssistantStep[]>([]);
-  const [busy, setBusy] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    void api.chatHistory().then((res) => setMessages(res.messages));
-  }, []);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth" });
-  }, [messages, streamingText, steps]);
-
-  const sendMessage = async (textToSend?: string) => {
-    const prompt = (textToSend ?? input).trim();
-    if (!prompt || busy) return;
-    setInput("");
-    setBusy(true);
-    setStreamingText("");
-    setSteps([]);
-    setAiMood("thinking");
-    let answered = false;
-
-    const optimisticUser: ChatMessage = {
-      id: `local-${Date.now()}`,
-      role: "user",
-      text: prompt,
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, optimisticUser]);
-
-    try {
-      await api.streamChat(prompt, (ev) => {
-        if (ev.type === "tool") setSteps((prev) => [...prev, { id: prev.length, name: ev.name, status: "running" }]);
-        if (ev.type === "tool_done")
-          setSteps((prev) => {
-            // The newest running line of that tool is the one that finished
-            const i = prev.map((x) => x.status === "running" && x.name === ev.name).lastIndexOf(true);
-            if (i < 0) return prev;
-            const next = [...prev];
-            next[i] = { ...next[i], status: ev.ok ? "done" : "failed", count: ev.count, item: ev.item };
-            return next;
-          });
-        if (ev.type === "text") setStreamingText(ev.delta);
-        if (ev.type === "done") {
-          answered = true;
-          setStreamingText("");
-          setSteps([]);
-          setMessages((prev) => [...prev, ev.message]);
-        }
-      });
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: "assistant",
-          text: `Error: ${(err as Error).message}`,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-    } finally {
-      setBusy(false);
-      setSteps([]);
-      setAiMood(answered ? "happy" : "idle");
-    }
-  };
-
-  const quickPrompts =
-    lang === "el"
-      ? ["Τι προθεσμίες έχω αυτή την εβδομάδα;", "Τι νέο υπάρχει στα μαθήματά μου;", "Κάνε μου ένα πλάνο διαβάσματος"]
-      : ["What's due this week?", "What's new in my courses?", "Make me a study plan"];
-
-  const toolLabel = (name: string | null): string => {
-    const el: Record<string, string> = {
-      list_courses: "Κοιτάζω τα μαθήματά σου",
-      search_catalog: "Ψάχνω στον κατάλογο",
-      list_documents: "Κοιτάζω τα αρχεία",
-      read_document: "Διαβάζω το αρχείο",
-      get_announcements: "Κοιτάζω τις ανακοινώσεις",
-      get_messages: "Κοιτάζω τα μηνύματα",
-      read_message: "Διαβάζω το μήνυμα",
-      get_deadlines: "Κοιτάζω τις προθεσμίες",
-      get_assignment_details: "Διαβάζω την εργασία",
-      enroll_course: "Βρίσκω το μάθημα",
-      unenroll_course: "Βρίσκω το μάθημα",
-      archive_semester: "Ετοιμάζω την αρχειοθέτηση",
-    };
-    const en: Record<string, string> = {
-      list_courses: "Checking your courses",
-      search_catalog: "Searching the catalog",
-      list_documents: "Looking at the files",
-      read_document: "Reading the file",
-      get_announcements: "Checking announcements",
-      get_messages: "Checking messages",
-      read_message: "Reading the message",
-      get_deadlines: "Checking deadlines",
-      get_assignment_details: "Reading the assignment",
-      enroll_course: "Finding the course",
-      unenroll_course: "Finding the course",
-      archive_semester: "Preparing the archive",
-    };
-    const fallback = lang === "el" ? "Σκέφτομαι" : "Thinking";
-    return (name && (lang === "el" ? el : en)[name]) || fallback;
-  };
-
-  return (
-    <div
-      className={`flex flex-col ${
-        compact
-          ? "h-full"
-          : "chat-page max-w-4xl mx-auto w-full"
-      }`}
-    >
-      {/* Messages area */}
-      <div className="scroll-inside flex-1 overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-4 space-y-3 sm:space-y-4">
-        {messages.length === 0 && (
-          <div className="py-3 sm:py-6 text-center space-y-3 sm:space-y-4">
-            <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center mx-auto">
-              <AiBot className="w-5 h-5 sm:w-6 sm:h-6" />
-            </div>
-            <div className="max-w-md mx-auto space-y-1">
-              <div className="text-base font-semibold">{tr("assistantTitle")}</div>
-              <p className="text-sm text-[var(--muted)]">{tr("assistantSubtitle")}</p>
-            </div>
-            <div className="flex flex-wrap justify-center gap-1.5 sm:gap-2 max-w-lg mx-auto pt-1 sm:pt-2">
-              {quickPrompts.map((p) => (
-                <button
-                  key={p}
-                  onClick={() => void sendMessage(p)}
-                  className="text-sm px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m) => (
-          <div
-            key={m.id}
-            className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
-          >
-            <div
-              className={`wrap-any max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                m.role === "user"
-                  ? "bg-[var(--accent)] text-[var(--on-accent)] font-medium"
-                  : "bg-[var(--surface-2)] text-[var(--text)]"
-              }`}
-            >
-              <FormattedChatText text={m.text} isUser={m.role === "user"} />
-
-              {/* Confirmation Card for mutating actions */}
-              {m.action && (
-                <div className="mt-3 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[var(--accent)]">
-                      {tr("actionPending")}
-                    </span>
-                  </div>
-                  <div className="text-sm font-medium">{m.action.summary}</div>
-
-                  {m.action.status === "pending" ? (
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        onClick={async () => {
-                          const res = await api.decideAction(m.action!.id, "confirm");
-                          setMessages((prev) =>
-                            prev.map((x) => (x.id === m.id ? { ...x, action: res.action } : x)),
-                          );
-                          await onActionCompleted();
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-95 cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{tr("confirmAction")}</span>
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const res = await api.decideAction(m.action!.id, "cancel");
-                          setMessages((prev) =>
-                            prev.map((x) => (x.id === m.id ? { ...x, action: res.action } : x)),
-                          );
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs border border-[var(--border)] hover:bg-[var(--surface-2)] cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>{tr("cancelAction")}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`text-xs flex items-center gap-1.5 ${
-                        m.action.status === "done" ? "text-[var(--ok)]" : "text-[var(--muted)]"
-                      }`}
-                    >
-                      {m.action.status === "done" ? (
-                        <DrawCheck className="w-4 h-4 shrink-0" />
-                      ) : (
-                        <X className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span>{m.action.result || m.action.status}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
-
-        {busy && (
-          <div className="flex items-start gap-2.5">
-            <span className="enter shrink-0 w-8 h-8 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center">
-              <AiBot className="w-5 h-5" />
-            </span>
-            <ol aria-live="polite" className="pt-1.5 space-y-1.5 text-sm text-[var(--muted)] min-w-0">
-              {steps.map((st) => (
-                <li key={st.id} className="step-in flex items-center gap-2 min-w-0">
-                  {st.status === "running" ? (
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                  ) : st.status === "done" ? (
-                    <DrawCheck className="w-3.5 h-3.5 shrink-0 text-[var(--ok)]" />
-                  ) : (
-                    <X className="w-3.5 h-3.5 shrink-0 text-[var(--muted)]" />
-                  )}
-                  <span className="truncate">
-                    {toolLabel(st.name)}
-                    {st.status === "running" ? "…" : ""}
-                    {st.status !== "running" && stepDetail(st, lang) && (
-                      <span className="step-in text-[var(--text)]"> → {stepDetail(st, lang)}</span>
-                    )}
-                  </span>
-                </li>
-              ))}
-              {/* Between tools (and before the first) the model is writing or deciding */}
-              {!steps.some((st) => st.status === "running") && (
-                <li className="step-in flex items-center gap-2">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
-                  <span>{steps.length ? (lang === "el" ? "Γράφω την απάντηση" : "Writing the answer") : toolLabel(null)}…</span>
-                </li>
-              )}
-            </ol>
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      {/* Input form */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage();
-        }}
-        className="mt-3 flex items-center gap-2"
-      >
-        {!compact && messages.length > 0 && (
-          <button
-            type="button"
-            title={tr("clearChat")}
-            aria-label={tr("clearChat")}
-            onClick={async () => {
-              await api.clearChat();
-              setMessages([]);
-            }}
-            className="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => {
-            setInput(e.target.value);
-            if (!busy) setAiMood(e.target.value.trim() ? "listening" : "idle");
-          }}
-          onBlur={() => {
-            if (!busy) setAiMood("idle");
-          }}
-          placeholder={tr("chatPlaceholder")}
-          className="flex-1 min-w-0 px-4 py-2.5 rounded-xl text-sm border border-[var(--border)] bg-[var(--surface)] focus:outline-none focus:border-[var(--accent)]"
-        />
-        <button
-          type="submit"
-          disabled={busy || !input.trim()}
-          aria-label={tr("send")}
-          className="px-4 py-2.5 rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-semibold text-sm inline-flex items-center gap-1.5 hover:opacity-95 cursor-pointer disabled:opacity-50"
-        >
-          <Send className="w-4 h-4" />
-          <span className="hidden sm:inline">{tr("send")}</span>
-        </button>
-      </form>
+      {composing && <ComposeMessage lang={lang} courses={courses} onClose={() => setComposing(false)} onSent={setSentNote} />}
     </div>
   );
 }
@@ -5567,6 +5486,7 @@ function NavButton({
   active,
   anim,
   onClick,
+  collapsed,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -5575,7 +5495,25 @@ function NavButton({
   /** Which small move the icon makes when the tab is opened */
   anim?: NavAnim;
   onClick: () => void;
+  /** The folded sidebar: the icon alone, its name in a tooltip, and only the Inbox's count. */
+  collapsed?: boolean;
 }) {
+  if (collapsed) {
+    const count = anim === "inbox" && badge !== undefined && badge > 0 ? badge : 0;
+    return (
+      <IconButton label={count ? `${label} (${count})` : label} active={active} tooltipSide="right" onClick={onClick}>
+        <NavIcon anim={anim} active={active} ping={anim === "inbox" ? badge : undefined}>
+          {icon}
+        </NavIcon>
+        {count > 0 && (
+          <BumpBadge
+            value={count}
+            className="absolute top-0.5 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--accent)] text-[var(--on-accent)] text-[0.625rem] font-semibold tabular-nums flex items-center justify-center"
+          />
+        )}
+      </IconButton>
+    );
+  }
   return (
     <button
       onClick={onClick}
@@ -5662,65 +5600,6 @@ function EmptyCard({ text }: { text: string }) {
     <div className="relative isolate overflow-hidden p-6 rounded-2xl border border-dashed border-[var(--border)] text-center text-xs text-[var(--muted)]">
       <FloatingIcons variant="small" />
       <span className="relative">{text}</span>
-    </div>
-  );
-}
-
-function FormattedChatText({ text, isUser }: { text: string; isUser?: boolean }) {
-  if (isUser) {
-    return <div>{text}</div>;
-  }
-
-  // Clean any raw LaTeX/Markdown symbols so chat replies read naturally
-  const cleaned = text
-    .replace(/\\text(?:bf|it|tt|rm)\{([^}]*)\}/g, "**$1**")
-    .replace(/\\(?:underline|emph)\{([^}]*)\}/g, "$1")
-    .replace(/\$\$([^$]+)\$\$/g, "$1")
-    .replace(/\$([^$\n]+)\$/g, "$1")
-    .replace(/(^|[\s(])_([^_\n]+)_([\s).,;:!?]|$)/g, "$1$2$3")
-    .replace(/`([^`\n]+)`/g, "$1");
-
-  const renderInlineBold = (line: string) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-        return (
-          <strong key={idx} className="font-semibold text-[var(--text)]">
-            {part.slice(2, -2)}
-          </strong>
-        );
-      }
-      return <React.Fragment key={idx}>{part.replace(/\*\*/g, "")}</React.Fragment>;
-    });
-  };
-
-  const lines = cleaned.split("\n");
-  return (
-    <div className="space-y-1">
-      {lines.map((rawLine, idx) => {
-        const trimmed = rawLine.trim();
-        if (!trimmed) {
-          return <div key={idx} className="h-1.5" />;
-        }
-        if (/^#{1,6}\s+/.test(trimmed)) {
-          const heading = trimmed.replace(/^#{1,6}\s+/, "");
-          return (
-            <div key={idx} className="font-semibold text-[13px] text-[var(--accent)] pt-1">
-              {renderInlineBold(heading)}
-            </div>
-          );
-        }
-        if (/^([-•*])\s+/.test(trimmed)) {
-          const content = trimmed.replace(/^([-•*])\s+/, "");
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="text-[var(--muted)] select-none">•</span>
-              <span className="flex-1">{renderInlineBold(content)}</span>
-            </div>
-          );
-        }
-        return <div key={idx}>{renderInlineBold(rawLine)}</div>;
-      })}
     </div>
   );
 }

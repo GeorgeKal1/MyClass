@@ -10,18 +10,29 @@ import type {
   PortalWarning,
   SubmissionResult,
   CatalogCourse,
+  ChatFile,
+  ChatFileInput,
+  ChatMemoryItem,
   ChatMessage,
   ChatStreamEvent,
+  ChatThread,
+  ChatThreadSummary,
   Course,
   DepartmentInfo,
   FacultyChoice,
   FacultyTree,
   UniversitySummary,
   DocNode,
+  DocumentAskRequest,
   LoginRequest,
   Me,
   Message,
+  MessageRecipient,
+  MessageSendResult,
   MyStats,
+  Note,
+  NoteAiRequest,
+  NotePatch,
   NotificationItem,
   PendingAction,
   SettingsPatch,
@@ -222,6 +233,13 @@ export const api = {
   /** Opening a message marks it read; `notifications` comes back without its "new message" item. */
   message: (id: string) =>
     req<{ message: Message; notifications?: NotificationItem[] }>(`/api/messages/${encodeURIComponent(id)}`),
+  /** Who the student may write to in a course, as eClass offers it. */
+  messageRecipients: (course: string) =>
+    req<{ recipients: MessageRecipient[] }>(`/api/messages/recipients?course=${encodeURIComponent(course)}`),
+  sendMessage: (payload: { courseCode: string; recipients: string[]; subject: string; body: string; mailing: boolean }) =>
+    req<{ result: MessageSendResult }>("/api/messages", { method: "POST", body: JSON.stringify(payload) }),
+  replyToMessage: (id: string, payload: { body: string; mailing: boolean }) =>
+    req<{ result: MessageSendResult }>(`/api/messages/${encodeURIComponent(id)}/reply`, { method: "POST", body: JSON.stringify(payload) }),
   assignments: (course?: string) =>
     req<{ assignments: Assignment[] }>(
       `/api/assignments${course ? `?course=${encodeURIComponent(course)}` : ""}`,
@@ -230,6 +248,11 @@ export const api = {
     req<DocumentSearchResponse>(`/api/courses/${encodeURIComponent(code)}/documents/search`, {
       method: "POST",
       body: JSON.stringify({ query }),
+    }),
+  askDocument: (code: string, payload: DocumentAskRequest) =>
+    req<{ text: string }>(`/api/courses/${encodeURIComponent(code)}/documents/ask`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   documentPreview: (code: string, path: string) =>
     req<{ kind: "text"; name: string; text: string } | { kind: "unsupported"; name: string; reason: string }>(
@@ -261,23 +284,42 @@ export const api = {
   sendTestNotification: () =>
     req<{ notification: NotificationItem }>("/api/notifications/test", { method: "POST" }),
 
-  chatHistory: () => req<{ messages: ChatMessage[] }>("/api/chat/history"),
-  clearChat: () => req<{ ok: boolean }>("/api/chat/history", { method: "DELETE" }),
+  /** `since`: only notes changed from then on (the server's `now` of the last answer). */
+  notes: (since?: string) =>
+    req<{ notes: Note[]; ids: string[]; now: string }>(`/api/notes${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+  saveNote: (id: string, patch: NotePatch) =>
+    req<{ note: Note }>(`/api/notes/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
+  deleteNote: (id: string) => req<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  noteAi: (payload: NoteAiRequest) =>
+    req<{ text: string }>("/api/notes/ai", { method: "POST", body: JSON.stringify(payload) }),
+
+  chatThreads: () => req<{ threads: ChatThreadSummary[]; memory: ChatMemoryItem[] }>("/api/chat/threads"),
+  chatThread: (id: string) => req<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(id)}`),
+  createChatThread: (files: ChatFileInput[]) =>
+    req<{ thread: ChatThreadSummary }>("/api/chat/threads", { method: "POST", body: JSON.stringify({ files }) }),
+  patchChatThread: (id: string, patch: { title?: string; files?: ChatFileInput[] }) =>
+    req<{ thread: ChatThreadSummary }>(`/api/chat/threads/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteChatThread: (id: string) => req<{ ok: boolean }>(`/api/chat/threads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  uploadChatFile: (payload: { name: string; text?: string; dataBase64?: string }) =>
+    req<{ file: ChatFile }>("/api/chat/uploads", { method: "POST", body: JSON.stringify(payload) }),
+  forgetMemory: (id: string | null) =>
+    req<{ memory: ChatMemoryItem[] }>(id ? `/api/chat/memory/${encodeURIComponent(id)}` : "/api/chat/memory", { method: "DELETE" }),
   decideAction: (actionId: string, decision: "confirm" | "cancel") =>
     req<{ action: PendingAction; message?: ChatMessage }>("/api/chat/action", {
       method: "POST",
       body: JSON.stringify({ actionId, decision }),
     }),
 
-  async streamChat(message: string, onEvent: (ev: ChatStreamEvent) => void): Promise<void> {
+  async streamChat(message: string, onEvent: (ev: ChatStreamEvent) => void, threadId?: string | null): Promise<void> {
     const res = await fetch("/api/chat", {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
+      headers: { "Content-Type": "application/json", "X-Myclass-Client": "240" },
+      body: JSON.stringify(threadId ? { message, threadId } : { message }),
     });
     if (!res.ok || !res.body) {
-      throw new Error(`Chat request failed (${res.status})`);
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(body?.error || `Chat request failed (${res.status})`);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();

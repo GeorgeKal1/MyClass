@@ -1,11 +1,28 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Eye, FileText, GraduationCap, RefreshCw, ScrollText, X } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  GraduationCap,
+  MessageCircleQuestion,
+  NotebookPen,
+  RefreshCw,
+  ScrollText,
+  X,
+} from "lucide-react";
 import type { DocNode, Lang, Me } from "@myclass/shared";
 import { api } from "./api";
+import { AiChat } from "./aichat";
 import { DocumentSummaryPanel } from "./features";
 import { StudyPanel } from "./study";
+import { AiBot } from "./motion";
+import { IconButton } from "./ui";
 import { motionReduced, releaseVelocity, rubberBand, springTo } from "./gestures";
+import { PdfView } from "./pdfview";
 
 /* ================================================================== */
 /* A window over the page: one thing to look at, a close button top-right */
@@ -339,6 +356,7 @@ export function DocumentViewer({
   initialTab = "preview",
   onClose,
   onMeChanged,
+  onTakeNotes,
 }: {
   lang: Lang;
   courseCode: string;
@@ -346,9 +364,14 @@ export function DocumentViewer({
   initialTab?: DocTab;
   onClose: () => void;
   onMeChanged: (m: Me) => void;
+  /** Opens this file's note in Notes (a new one if it has none). */
+  onTakeNotes?: () => void;
 }) {
   const el = lang === "el";
   const [tab, setTab] = useState<DocTab>(initialTab);
+  /** The AI chat about this file: beside the file on a wide screen, under it on a phone. */
+  const [askOpen, setAskOpen] = useState(false);
+  const canAsk = aiReadable(node.name);
   // A tab stays mounted once opened, so going back to it keeps its state (and asks the AI nothing new)
   const [visited, setVisited] = useState<Set<DocTab>>(() => new Set([initialTab]));
   const contentRef = useRef<HTMLDivElement>(null);
@@ -386,7 +409,9 @@ export function DocumentViewer({
     <Modal
       onClose={onClose}
       labelledBy="doc-viewer-title"
-      className="h-full sm:h-[min(90vh,1000px)] sm:max-w-5xl"
+      className={`h-full sm:h-[min(90vh,1000px)] sm:max-w-5xl transition-[max-width] duration-300 ease-out ${
+        askOpen ? "lg:max-w-[min(88rem,calc(100vw-3rem))]" : ""
+      }`}
       swipeDownToClose
       swipe={{
         target: contentRef,
@@ -406,6 +431,35 @@ export function DocumentViewer({
           </h2>
           {meta && <p className="text-xs text-[var(--muted)] mt-0.5">{meta}</p>}
         </div>
+        {canAsk && (
+          <button
+            type="button"
+            onClick={() => setAskOpen((o) => !o)}
+            aria-pressed={askOpen}
+            aria-label={el ? "Ρώτα το AI για το αρχείο" : "Ask AI about the file"}
+            title={el ? "Ρώτα το AI για το αρχείο" : "Ask AI about the file"}
+            className={`shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-sm font-medium border cursor-pointer ${
+              askOpen
+                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                : "text-[var(--text)] border-[var(--border)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+            }`}
+          >
+            <MessageCircleQuestion className="w-4 h-4" />
+            <span className="hidden sm:inline">{el ? "Ρώτα το AI" : "Ask AI"}</span>
+          </button>
+        )}
+        {onTakeNotes && (
+          <button
+            type="button"
+            onClick={onTakeNotes}
+            aria-label={el ? "Σημειώσεις για το αρχείο" : "Notes on this file"}
+            title={el ? "Σημειώσεις για το αρχείο" : "Notes on this file"}
+            className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-sm font-medium text-[var(--text)] border border-[var(--border)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+          >
+            <NotebookPen className="w-4 h-4" />
+            <span className="hidden sm:inline">{el ? "Σημειώσεις" : "Notes"}</span>
+          </button>
+        )}
         {node.downloadUrl && (
           <a
             href={node.downloadUrl}
@@ -443,7 +497,8 @@ export function DocumentViewer({
         ))}
       </div>
 
-      <div className="flex-1 min-h-0 relative overflow-hidden bg-[var(--bg)]">
+      <div className={`flex-1 min-h-0 flex ${askOpen ? "flex-col lg:flex-row" : ""}`}>
+      <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden bg-[var(--bg)]">
         <div ref={contentRef} className="absolute inset-0">
         {visited.has("preview") && (
           <div hidden={tab !== "preview"} className="absolute inset-0">
@@ -466,23 +521,85 @@ export function DocumentViewer({
         )}
         </div>
       </div>
+      {askOpen && (
+        // Its own scrolling and typing: a swipe in here neither switches the tab nor closes the window
+        <aside
+          data-no-swipe="true"
+          aria-label={el ? "Ρώτα το AI για το αρχείο" : "Ask AI about the file"}
+          className="enter flex flex-col min-h-0 h-[58%] lg:h-auto lg:w-[min(40%,440px)] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border)] bg-[var(--surface)]"
+        >
+          <div className="shrink-0 flex items-center gap-2 h-11 pl-4 pr-1.5 border-b border-[var(--border)]">
+            <AiBot className="w-4 h-4 text-[var(--muted)]" />
+            <h3 className="flex-1 min-w-0 text-sm font-medium truncate">{el ? "Ρώτα το AI" : "Ask AI"}</h3>
+            <IconButton label={el ? "Κλείσιμο" : "Close"} onClick={() => setAskOpen(false)} tooltipSide="left">
+              <X className="w-4 h-4" />
+            </IconButton>
+          </div>
+          <FileChat lang={lang} courseCode={courseCode} node={node} />
+        </aside>
+      )}
+      </div>
     </Modal>
+  );
+}
+
+/** The chat about one file. Answers can be copied (into a note, a message). */
+function FileChat({ lang, courseCode, node }: { lang: Lang; courseCode: string; node: DocNode }) {
+  const el = lang === "el";
+  const [copied, setCopied] = useState<string | null>(null);
+  // Plain http (the phone on the home network) has no clipboard
+  const canCopy = typeof navigator !== "undefined" && Boolean(navigator.clipboard?.writeText);
+  return (
+    <AiChat
+      lang={lang}
+      memoryKey={`file|${courseCode}|${node.path}`}
+      ask={async (question, history) => (await api.askDocument(courseCode, { path: node.path, question, history })).text}
+      title={el ? "Ρώτα για το αρχείο" : "Ask about this file"}
+      intro={el ? `Διαβάζει το ${node.name} και απαντά από αυτό.` : `It reads ${node.name} and answers from it.`}
+      prompts={
+        el
+          ? ["Τι καλύπτει, σε λίγα σημεία;", "Εξήγησε τις βασικές έννοιες", "Τι να προσέξω για την εξέταση;"]
+          : ["What does it cover, in a few points?", "Explain the key ideas", "What matters most for the exam?"]
+      }
+      placeholder={el ? "Ρώτα κάτι για το αρχείο…" : "Ask something about the file…"}
+      busyLabel={el ? "Διαβάζω το αρχείο…" : "Reading the file…"}
+      answerAction={
+        canCopy
+          ? (t) => (
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard.writeText(t.text).then(
+                    () => setCopied(t.id),
+                    () => {},
+                  )
+                }
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
+              >
+                {copied === t.id ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied === t.id ? (el ? "Αντιγράφηκε" : "Copied") : el ? "Αντιγραφή" : "Copy"}
+              </button>
+            )
+          : undefined
+      }
+    />
   );
 }
 
 /** Text previews already fetched in this tab, so reopening a file asks eClass nothing. */
 const textMemo = new Map<string, { text?: string; reason?: string }>();
 
-function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: string; node: DocNode }) {
+/** The file itself: a PDF, image or player frame, or its text. Also shown beside a note (Notes). */
+export function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: string; node: DocNode }) {
   const el = lang === "el";
   const kind = previewKind(node.name);
   const fileUrl = node.downloadUrl ? `${node.downloadUrl}&inline=1` : null;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  /** A PDF's bytes: the app draws it itself (pdf.js), the same on every browser. */
+  const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(kind !== "none");
-  // Phones without a built-in PDF viewer (Android Chrome) would only offer a download inside a frame
-  const canShowPdf = typeof navigator === "undefined" || (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled !== false;
 
   useEffect(() => {
     let cancelled = false;
@@ -512,8 +629,9 @@ function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: strin
         })
         .catch((e: Error) => !cancelled && setError(e.message))
         .finally(() => !cancelled && setLoading(false));
-    } else if (kind !== "none" && fileUrl && !(kind === "pdf" && !canShowPdf)) {
+    } else if (kind !== "none" && fileUrl) {
       setLoading(true);
+      setPdfData(null);
       // Fetched first so a failure (eClass session ended, file gone) shows as a message, not a broken frame
       fetch(fileUrl, { credentials: "same-origin" })
         .then(async (res) => {
@@ -523,9 +641,17 @@ function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: strin
           }
           return res.blob();
         })
-        .then((blob) => {
+        .then(async (blob) => {
           if (cancelled) return;
-          made = URL.createObjectURL(blob);
+          if (kind === "pdf") {
+            const bytes = await blob.arrayBuffer();
+            if (cancelled) return;
+            setPdfData(bytes);
+            // "Open in a tab" if the app's viewer can't read it: typed as a PDF whatever eClass called it
+            made = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+          } else {
+            made = URL.createObjectURL(blob);
+          }
           setBlobUrl(made);
         })
         .catch((e: Error) => !cancelled && setError(e.message))
@@ -549,25 +675,21 @@ function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: strin
     );
   }
 
-  if (error || kind === "none" || (kind === "pdf" && !canShowPdf)) {
+  if (error || kind === "none") {
     const message =
       error ??
-      (kind === "pdf"
-        ? el
-          ? "Αυτός ο browser δεν δείχνει PDF μέσα στην εφαρμογή."
-          : "This browser can't show PDFs inside the app."
-        : el
-          ? `Τα αρχεία .${extOf(node.name) || "?"} δεν έχουν προεπισκόπηση.`
-          : `.${extOf(node.name) || "?"} files have no preview.`);
+      (el ? `Τα αρχεία .${extOf(node.name) || "?"} δεν έχουν προεπισκόπηση.` : `.${extOf(node.name) || "?"} files have no preview.`);
+    // The PDF arrived but could not be drawn: the browser's own viewer may still read it
+    const openUrl = kind === "pdf" ? (blobUrl ?? fileUrl) : null;
     return (
       <div className="h-full flex items-center justify-center p-6">
         <div className="max-w-sm text-center space-y-4">
           <FileText className="w-8 h-8 mx-auto text-[var(--muted)]" />
           <p className="text-sm text-[var(--muted)]">{message}</p>
           <div className="flex flex-wrap justify-center gap-2">
-            {kind === "pdf" && fileUrl && !error && (
+            {openUrl && (
               <a
-                href={fileUrl}
+                href={openUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-sm font-medium border border-[var(--border)] hover:border-[var(--accent)]"
@@ -601,10 +723,10 @@ function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: strin
     );
   }
 
-  if (!blobUrl) return null;
   if (kind === "pdf") {
-    return <iframe src={blobUrl} title={node.name} className="w-full h-full border-0 bg-[var(--surface)]" />;
+    return pdfData ? <PdfView lang={lang} data={pdfData} name={node.name} onFail={setError} /> : null;
   }
+  if (!blobUrl) return null;
   if (kind === "image") {
     return (
       <div className="h-full overflow-auto flex items-center justify-center p-4">

@@ -177,6 +177,35 @@ export interface Message {
   attachments?: Attachment[];
 }
 
+/** Someone a message can go to in a course (a group's id starts with "_"). */
+export interface MessageRecipient {
+  id: string;
+  name: string;
+  group?: boolean;
+}
+
+/** What eClass said about a message sent from myClass. */
+export interface MessageSendResult {
+  ok: boolean;
+  message: string;
+}
+
+/** A new message to people of one course, written in myClass and sent through eClass. */
+export const MessageSend = z.object({
+  courseCode: z.string().trim().min(1).max(80),
+  recipients: z.array(z.string().regex(/^_?\d{1,12}$/)).min(1).max(200),
+  subject: z.string().trim().max(250).default(""),
+  body: z.string().trim().min(1).max(20_000),
+  /** eClass also emails a copy to the recipients (its own "send by email" option, on by default). */
+  mailing: z.boolean().default(true),
+});
+
+/** A reply to a message in the eClass inbox: it goes to the message's sender. */
+export const MessageReply = z.object({
+  body: z.string().trim().min(1).max(20_000),
+  mailing: z.boolean().default(true),
+});
+
 export interface DocNode {
   /** Path inside the course document area, e.g. "/5f1a2b3c" */
   path: string;
@@ -308,7 +337,7 @@ export interface CatalogCourse {
 /* Notifications                                                       */
 /* ------------------------------------------------------------------ */
 
-export type NotificationKind = "announcement" | "message" | "assignment" | "deadline" | "system";
+export type NotificationKind = "announcement" | "message" | "assignment" | "deadline" | "reminder" | "system";
 
 export interface NotificationItem {
   id: string;
@@ -519,10 +548,65 @@ export interface ChatMessage {
   action?: PendingAction;
   /** Tools the assistant used to build this answer (for transparency). */
   toolsUsed?: string[];
+  /** Notes the assistant wrote during this answer (shown as links under it). */
+  notes?: Array<{ id: string; title: string; remindAt?: string }>;
+  /** The files the chat had attached when this question was asked (user messages). */
+  files?: string[];
 }
+
+/**
+ * Something the student attached to a chat so the assistant reads it with every question:
+ * a course file (read from eClass), one of their notes, or a file from their device (its text,
+ * kept on the server with the chat).
+ */
+export type ChatFile =
+  | { kind: "course"; id: string; courseCode: string; courseTitle?: string; path: string; name: string }
+  | { kind: "note"; id: string; noteId: string; title: string }
+  | { kind: "upload"; id: string; name: string; chars: number };
+
+/** One conversation with the assistant, without its messages (the list of chats). */
+export interface ChatThreadSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Messages in it. */
+  count: number;
+  files: ChatFile[];
+  /** The start of the last message. */
+  preview?: string;
+}
+
+export interface ChatThread extends ChatThreadSummary {
+  messages: ChatMessage[];
+}
+
+/** A fact about the student the assistant keeps between chats (they can see and delete each one). */
+export interface ChatMemoryItem {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+export const CHAT_LIMITS = {
+  threads: 40,
+  messagesPerThread: 120,
+  filesPerThread: 4,
+  memory: 40,
+  memoryChars: 300,
+  /** Text of one device file, and of all of them together (they live in the account's record). */
+  uploadChars: 40_000,
+  uploadsTotalChars: 400_000,
+  /** A Word / PowerPoint / Excel file sent to have its text read. */
+  uploadBytes: 8 * 1024 * 1024,
+} as const;
 
 /** Server-sent events from POST /api/chat */
 export type ChatStreamEvent =
+  /** A new chat was started by this question */
+  | { type: "thread"; thread: ChatThreadSummary }
+  /** The assistant wrote a note */
+  | { type: "note"; note: Note }
   | { type: "text"; delta: string }
   | { type: "tool"; name: string }
   /** A tool finished: how many things it found, or the one course it settled on */
@@ -594,7 +678,45 @@ export type SettingsPatch = z.infer<typeof SettingsPatch>;
 
 export const ChatRequest = z.object({
   message: z.string().min(1).max(4000),
+  /** The chat to continue; left out (or unknown), a new chat starts. */
+  threadId: z.string().max(64).optional(),
 });
+
+const ChatFileInput = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("course"),
+    courseCode: z.string().min(1).max(60),
+    courseTitle: z.string().max(300).optional(),
+    path: z.string().min(1).max(2000),
+    name: z.string().min(1).max(400),
+  }),
+  z.object({ kind: z.literal("note"), noteId: z.string().min(1).max(64) }),
+  /** A device file already sent to POST /api/chat/uploads */
+  z.object({ kind: z.literal("upload"), id: z.string().min(1).max(64) }),
+]);
+export type ChatFileInput = z.infer<typeof ChatFileInput>;
+
+/** A new chat (optionally with files attached before the first question). */
+export const ChatThreadCreate = z.object({
+  files: z.array(ChatFileInput).max(CHAT_LIMITS.filesPerThread).optional(),
+});
+
+export const ChatThreadPatch = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  files: z.array(ChatFileInput).max(CHAT_LIMITS.filesPerThread).optional(),
+});
+
+/**
+ * A file from the student's device for a chat: its text (PDFs and plain text are read in the
+ * browser), or a Word / PowerPoint / Excel file as base64 for the server to read.
+ */
+export const ChatUploadRequest = z
+  .object({
+    name: z.string().trim().min(1).max(400),
+    text: z.string().max(CHAT_LIMITS.uploadChars * 3).optional(),
+    dataBase64: z.string().max(Math.ceil((CHAT_LIMITS.uploadBytes * 4) / 3) + 8).optional(),
+  })
+  .refine((v) => Boolean(v.text) !== Boolean(v.dataBase64), { message: "Send either text or dataBase64" });
 
 export const ActionDecision = z.object({
   actionId: z.string(),
@@ -628,3 +750,222 @@ export const CourseMetaPatch = z.object({
   semester: z.string().max(60).optional(),
   archived: z.boolean().optional(),
 });
+
+/* ------------------------------------------------------------------ */
+/* Notes                                                               */
+/* ------------------------------------------------------------------ */
+
+/** What a note is about: a course file, a deadline, a whole course. A note without one is personal. */
+export type NoteLink =
+  | {
+      kind: "file";
+      courseCode: string;
+      courseTitle?: string;
+      path: string;
+      name: string;
+      /** Folder names it sits in ("Διαλέξεις / Εβδομάδα 3"); empty = the course's top folder. */
+      folder?: string;
+      size?: number;
+      date?: string;
+    }
+  | { kind: "deadline"; courseCode: string; courseTitle?: string; assignmentId: string; title: string; deadline?: string }
+  | { kind: "course"; courseCode: string; courseTitle?: string };
+
+export type NoteLinkKind = NoteLink["kind"];
+
+/** Ink colours are names, not values: the app draws each one in the current theme. */
+export type InkColor = "ink" | "accent" | "red" | "blue" | "green" | "yellow";
+
+export interface InkStroke {
+  tool: "pen" | "highlighter";
+  color: InkColor;
+  /** Line width in sketch units. */
+  size: number;
+  /** Flat x,y pairs in sketch units: the sketch is SKETCH_WIDTH units wide, whatever the screen. */
+  points: number[];
+}
+
+/** The one full-width sketch notes had before drawings (still read, turned into a drawing when edited). */
+export interface NoteSketch {
+  /** Height in sketch units (it grows while you draw near the bottom). */
+  height: number;
+  strokes: InkStroke[];
+}
+
+/** Page units: the note's page is SKETCH_WIDTH units wide, whatever the screen. */
+export const SKETCH_WIDTH = 1000;
+
+/**
+ * One drawing on a note: a frame the student places, sizes and shapes, with ink inside it.
+ * The frame is in page units; the ink is in its own units, shown through the frame like an SVG
+ * viewBox (`ox`, `oy`, `w / scale`, `h / scale`), so a corner handle scales the ink with the frame
+ * while an edge handle only shows more or less paper.
+ */
+export interface NoteDrawing {
+  id: string;
+  /**
+   * "text": `y` counts from the end of the note's text, so the drawing moves down as the text grows.
+   * "page": `y` counts from the top of the text: the drawing stays where it was put, beside or over the text.
+   */
+  anchor: "text" | "page";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Page units per ink unit (1 when left out). */
+  scale?: number;
+  /** The ink point at the frame's top-left corner (0 when left out). */
+  ox?: number;
+  oy?: number;
+  strokes: InkStroke[];
+}
+
+export interface Note {
+  /** Made by the app (so a new note can be edited before the server has it). */
+  id: string;
+  title: string;
+  /** Plain text. */
+  body: string;
+  link?: NoteLink;
+  /** Older notes only: see NoteDrawing. */
+  sketch?: NoteSketch;
+  drawings?: NoteDrawing[];
+  pinned?: boolean;
+  /** When to send the student a notification about this note (ISO). */
+  remindAt?: string;
+  /** The `remindAt` whose notification was sent (so changing the time sends a new one). */
+  reminded?: string;
+  /** Written by the assistant (the student may have edited it since). */
+  byAssistant?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const NOTE_LIMITS = {
+  count: 500,
+  title: 200,
+  body: 50_000,
+  strokes: 1500,
+  pointsPerStroke: 6000,
+  sketchHeight: 20_000,
+  drawings: 60,
+  /** All of one student's notes together, as JSON. */
+  totalBytes: 3_000_000,
+} as const;
+
+export const NOTE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+const NoteLinkSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("file"),
+    courseCode: z.string().min(1).max(60),
+    courseTitle: z.string().max(300).optional(),
+    path: z.string().min(1).max(2000),
+    name: z.string().min(1).max(400),
+    folder: z.string().max(600).optional(),
+    size: z.number().nonnegative().optional(),
+    date: z.string().max(40).optional(),
+  }),
+  z.object({
+    kind: z.literal("deadline"),
+    courseCode: z.string().min(1).max(60),
+    courseTitle: z.string().max(300).optional(),
+    assignmentId: z.string().min(1).max(200),
+    title: z.string().max(500),
+    deadline: z.string().max(40).optional(),
+  }),
+  z.object({
+    kind: z.literal("course"),
+    courseCode: z.string().min(1).max(60),
+    courseTitle: z.string().max(300).optional(),
+  }),
+]);
+
+const InkStrokesSchema = z
+  .array(
+    z.object({
+      tool: z.enum(["pen", "highlighter"]),
+      color: z.enum(["ink", "accent", "red", "blue", "green", "yellow"]),
+      // Ink units: a pen drawn in a frame scaled down is wider in them
+      size: z.number().min(0.1).max(400),
+      points: z.array(z.number().finite()).max(NOTE_LIMITS.pointsPerStroke * 2),
+    }),
+  )
+  .max(NOTE_LIMITS.strokes);
+
+const NoteSketchSchema = z.object({
+  height: z.number().min(100).max(NOTE_LIMITS.sketchHeight),
+  strokes: InkStrokesSchema,
+});
+
+const NoteDrawingSchema = z.object({
+  id: z.string().min(1).max(64),
+  anchor: z.enum(["text", "page"]),
+  x: z.number().min(-1).max(SKETCH_WIDTH),
+  y: z.number().min(-1).max(NOTE_LIMITS.sketchHeight),
+  w: z.number().min(10).max(SKETCH_WIDTH + 1),
+  h: z.number().min(10).max(NOTE_LIMITS.sketchHeight),
+  scale: z.number().min(0.05).max(20).optional(),
+  ox: z.number().finite().optional(),
+  oy: z.number().finite().optional(),
+  strokes: InkStrokesSchema,
+});
+
+/**
+ * A change to one note (PUT /api/notes/:id creates it when it is new). Fields left out stay as they
+ * are; `link: null` / `sketch: null` remove them. `createdAt` is only read when the note is new
+ * (bringing a deleted note back keeps its date).
+ */
+export const NotePatch = z.object({
+  title: z.string().max(NOTE_LIMITS.title).optional(),
+  body: z.string().max(NOTE_LIMITS.body).optional(),
+  link: NoteLinkSchema.nullable().optional(),
+  sketch: NoteSketchSchema.nullable().optional(),
+  drawings: z.array(NoteDrawingSchema).max(NOTE_LIMITS.drawings).nullable().optional(),
+  pinned: z.boolean().optional(),
+  /** A reminder time (ISO); `null` removes it. */
+  remindAt: z
+    .string()
+    .max(40)
+    .refine((v) => Number.isFinite(Date.parse(v)), { message: "Invalid reminder time" })
+    .nullable()
+    .optional(),
+  createdAt: z.string().max(40).optional(),
+});
+export type NotePatch = z.infer<typeof NotePatch>;
+
+/** A question about one course file, from the file's window ("Ask AI" beside the preview). */
+export const DocumentAskRequest = z.object({
+  path: z.string().min(1).max(2000),
+  question: z.string().trim().min(1).max(2000),
+  /** Earlier turns about this file, oldest first. */
+  history: z
+    .array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(8000) }))
+    .max(12)
+    .optional(),
+});
+export type DocumentAskRequest = z.infer<typeof DocumentAskRequest>;
+
+/**
+ * The note's AI tools. tidy / summarize / expand / quiz read the note only; fromFile and ask with a
+ * file also read the linked course file.
+ */
+export type NoteAiAction = "tidy" | "summarize" | "expand" | "quiz" | "fromFile" | "ask";
+
+export const NoteAiRequest = z.object({
+  action: z.enum(["tidy", "summarize", "expand", "quiz", "fromFile", "ask"]),
+  note: z.object({
+    title: z.string().max(NOTE_LIMITS.title),
+    body: z.string().max(NOTE_LIMITS.body),
+    /** One line on what it is about ("Λογική · lecture3.pdf", "Εργασία 2, έως 10/12"). */
+    context: z.string().max(600).optional(),
+  }),
+  file: z.object({ courseCode: z.string().min(1).max(60), path: z.string().min(1).max(2000) }).optional(),
+  question: z.string().trim().max(2000).optional(),
+  /** Earlier turns of the note's chat, oldest first. */
+  history: z
+    .array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(8000) }))
+    .max(12)
+    .optional(),
+});
+export type NoteAiRequest = z.infer<typeof NoteAiRequest>;

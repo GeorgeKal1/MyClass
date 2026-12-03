@@ -14,10 +14,20 @@ import { ZodError } from "zod";
 import {
   ActionDecision,
   ChatRequest,
+  ChatThreadCreate,
+  ChatThreadPatch,
+  ChatUploadRequest,
   CourseMetaPatch,
+  DocumentAskRequest,
   DocumentSearchRequest,
   DocumentSummaryRequest,
   LoginRequest,
+  MessageReply,
+  MessageSend,
+  NOTE_ID,
+  NOTE_LIMITS,
+  NoteAiRequest,
+  NotePatch,
   SettingsPatch,
   StudyRequest,
   TriageRequest,
@@ -26,10 +36,13 @@ import {
   type FacultyChoice,
   type Me,
   type MyStats,
+  type Note,
 } from "@myclass/shared";
 import {
+  askAboutDocument,
   executeConfirmedAction,
   generateStudyMaterial,
+  noteAssist,
   runAssistantTurn,
   searchCourseDocuments,
   summarizeCourseDocument,
@@ -46,10 +59,25 @@ import {
   withKnownSubmission,
 } from "./deadlines.js";
 import { prepareDocumentForAi } from "./doctext.js";
+import {
+  ChatInputError,
+  createThread,
+  deleteThread,
+  findThread,
+  forget,
+  fullThread,
+  memoryOf,
+  patchThread,
+  resolveFiles,
+  saveUpload,
+  summaryOf,
+  threadList,
+} from "./chat.js";
 import { AiQuotaError, quotaFor } from "./quota.js";
 import { encrypt, randomId, sha256 } from "./crypto.js";
 import {
   CoursePasswordError,
+  MessageError,
   forgetUserSession,
   getConnectorForUser,
   invalidateUserCatalogCache,
@@ -87,7 +115,9 @@ const app = new Hono<{ Variables: Variables }>();
 // Content Security Policy: scripts only from this origin, so injected HTML cannot run code.
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  // 'wasm-unsafe-eval': the PDF viewer's image decoders (JPEG 2000 scans, colour profiles) are
+  // WebAssembly. It allows compiling WebAssembly only; JavaScript eval stays blocked
+  "script-src 'self' 'wasm-unsafe-eval'",
   // Amulya and Synonym: Fontshare's stylesheet and the font files it points to
   "style-src 'self' 'unsafe-inline' https://api.fontshare.com",
   "font-src 'self' https://cdn.fontshare.com data:",
@@ -242,11 +272,14 @@ const countedFetchPaths = [
   "/api/assignments",
   "/api/assignments/*",
   "/api/courses/:code/tools",
+  "/api/messages/recipients",
   "/api/courses/:code/documents",
   "/api/courses/:code/documents/summary",
   "/api/courses/:code/documents/study",
   "/api/courses/:code/documents/preview",
   "/api/courses/:code/documents/search",
+  "/api/courses/:code/documents/ask",
+  "/api/notes/ai",
 ];
 const requireCurrentClient: MiddlewareHandler = async (c, next) => {
   const isFeed = c.req.path === "/api/announcements" || c.req.path === "/api/assignments";
@@ -263,6 +296,7 @@ app.onError((err, c) => {
   if (err instanceof HttpError) {
     return c.json(err.code ? { error: err.message, code: err.code } : { error: err.message }, err.status as 400);
   }
+  if (err instanceof MessageError) return c.json({ error: err.message }, 422);
   if (err instanceof CoursePasswordError) {
     // The app asks for the course's registration code and tries again
     return c.json({ error: err.message, code: `password_${err.reason}` }, 409);
@@ -573,6 +607,37 @@ app.get("/api/messages", async (c) => {
   return c.json({ messages });
 });
 
+/** Who the student may write to in a course (their own action: the "New message" window). */
+app.get("/api/messages/recipients", async (c) => {
+  const u = requireUser(c);
+  const course = (c.req.query("course") ?? "").trim();
+  if (!course) throw new HttpError(400, "Choose a course");
+  const recipients = await asStudent(() => getConnectorForUser(u).messageRecipients(course));
+  return c.json({ recipients });
+});
+
+/** A new message, written in myClass and sent through eClass (the student pressed Send). */
+app.post("/api/messages", async (c) => {
+  const u = requireUser(c);
+  const input = MessageSend.parse(await c.req.json());
+  const result = await asStudent(() =>
+    getConnectorForUser(u).sendMessage({ ...input, text: input.body }),
+  );
+  if (!result.ok) throw new HttpError(422, result.message);
+  return c.json({ result });
+});
+
+/** An answer to a message of the inbox, sent through its own reply box on eClass. */
+app.post("/api/messages/:id/reply", async (c) => {
+  const u = requireUser(c);
+  const input = MessageReply.parse(await c.req.json());
+  const result = await asStudent(() =>
+    getConnectorForUser(u).replyToMessage(c.req.param("id"), { text: input.body, mailing: input.mailing }),
+  );
+  if (!result.ok) throw new HttpError(422, result.message);
+  return c.json({ result });
+});
+
 app.get("/api/messages/:id", async (c) => {
   const u = requireUser(c);
   const id = c.req.param("id");
@@ -702,6 +767,20 @@ app.post("/api/courses/:code/documents/summary", async (c) => {
         cached: res.cached,
       },
     });
+  } catch (err) {
+    if (err instanceof AiQuotaError) throw err;
+    throw new HttpError(422, (err as Error).message);
+  }
+});
+
+/** "Ask AI" beside a file's preview: one question about that file, with the chat so far. */
+app.post("/api/courses/:code/documents/ask", async (c) => {
+  const u = requireUser(c);
+  const { path: docPath, question, history } = DocumentAskRequest.parse(await c.req.json());
+  try {
+    // The student asked about this file: reading it is their visit
+    const text = await asStudent(() => askAboutDocument(u, c.req.param("code"), docPath, question, history));
+    return c.json({ text });
   } catch (err) {
     if (err instanceof AiQuotaError) throw err;
     throw new HttpError(422, (err as Error).message);
@@ -1089,15 +1168,95 @@ app.get("/api/notifications/stream", (c) => {
 /* AI Assistant chat + confirmation actions                            */
 /* ------------------------------------------------------------------ */
 
+/** Chats, newest first, and what the assistant keeps about the student. */
+app.get("/api/chat/threads", (c) => {
+  const u = requireUser(c);
+  return c.json({ threads: threadList(u), memory: memoryOf(u) });
+});
+
+const chatInput = <T>(fn: () => T): T => {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof ChatInputError) throw new HttpError(422, err.message);
+    throw err;
+  }
+};
+
+/** A new chat, with files attached before its first question. */
+app.post("/api/chat/threads", async (c) => {
+  const u = requireUser(c);
+  const { files } = ChatThreadCreate.parse(await c.req.json().catch(() => ({})));
+  const t = chatInput(() => createThread(u, "", resolveFiles(u, files ?? [])));
+  return c.json({ thread: summaryOf(t) });
+});
+
+app.get("/api/chat/threads/:id", (c) => {
+  const u = requireUser(c);
+  const t = findThread(u, c.req.param("id"));
+  if (!t) throw new HttpError(404, u.settings.language === "el" ? "Η συζήτηση δεν βρέθηκε." : "Chat not found");
+  return c.json({ thread: fullThread(t) });
+});
+
+/** Renames a chat, or changes the files attached to it. */
+app.patch("/api/chat/threads/:id", async (c) => {
+  const u = requireUser(c);
+  const id = c.req.param("id");
+  const patch = ChatThreadPatch.parse(await c.req.json());
+  const cur = findThread(u, id);
+  if (!cur) throw new HttpError(404, u.settings.language === "el" ? "Η συζήτηση δεν βρέθηκε." : "Chat not found");
+  const files = patch.files ? chatInput(() => resolveFiles(u, patch.files!, cur.files)) : undefined;
+  const t = patchThread(u, id, { title: patch.title, files });
+  return c.json({ thread: summaryOf(t!) });
+});
+
+app.delete("/api/chat/threads/:id", (c) => {
+  const u = requireUser(c);
+  deleteThread(u, c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/** A file from the student's device for a chat: its text is kept with the account. */
+app.post(
+  "/api/chat/uploads",
+  bodyLimit({
+    maxSize: 12_000_000,
+    onError: (c) => c.json({ error: "This file is too large.", code: "file_too_large" }, 413),
+  }),
+  async (c) => {
+    const u = requireUser(c);
+    const req = ChatUploadRequest.parse(await c.req.json());
+    const file = chatInput(() => saveUpload(u, req.name, req.text, req.dataBase64));
+    return c.json({ file });
+  },
+);
+
+/** Forgets one fact the assistant keeps (or all of them). */
+app.delete("/api/chat/memory/:id", (c) => {
+  const u = requireUser(c);
+  forget(u, c.req.param("id"));
+  return c.json({ memory: memoryOf(u) });
+});
+
+app.delete("/api/chat/memory", (c) => {
+  const u = requireUser(c);
+  forget(u, null);
+  return c.json({ memory: [] });
+});
+
+/** Older app versions: the most recent chat, and "clear" deletes every chat. */
 app.get("/api/chat/history", (c) => {
   const u = requireUser(c);
-  return c.json({ messages: u.chat.messages });
+  const latest = threadList(u)[0];
+  return c.json({ messages: latest ? findThread(u, latest.id)!.messages : [] });
 });
 
 app.delete("/api/chat/history", (c) => {
   const u = requireUser(c);
   users.update(u.id, (rec) => {
     rec.chat.messages = [];
+    rec.chat.threads = [];
+    rec.chat.uploads = {};
     rec.chat.history = [];
     rec.chat.pending = {};
   });
@@ -1106,16 +1265,19 @@ app.delete("/api/chat/history", (c) => {
 
 app.post("/api/chat", async (c) => {
   const u = requireUser(c);
-  const { message } = ChatRequest.parse(await c.req.json());
+  const { message, threadId } = ChatRequest.parse(await c.req.json());
 
   return streamSSE(c, async (sse) => {
     let writeChain = Promise.resolve();
     try {
-      await runAssistantTurn(u, message, (ev) => {
-        writeChain = writeChain.then(() =>
-          sse.writeSSE({ event: ev.type, data: JSON.stringify(ev) }),
-        );
-      });
+      await runAssistantTurn(
+        u,
+        message,
+        (ev) => {
+          writeChain = writeChain.then(() => sse.writeSSE({ event: ev.type, data: JSON.stringify(ev) }));
+        },
+        threadId,
+      );
       await writeChain;
     } catch (err) {
       await writeChain;
@@ -1152,7 +1314,7 @@ app.post("/api/chat/action", async (c) => {
   let updatedMsg: ChatMessage | undefined;
   users.update(u.id, (rec) => {
     delete rec.chat.pending[actionId];
-    for (const m of rec.chat.messages) {
+    for (const m of [...rec.chat.messages, ...(rec.chat.threads ?? []).flatMap((t) => t.messages)]) {
       if (m.action?.id === actionId) {
         m.action = { ...action };
         updatedMsg = m;
@@ -1161,6 +1323,107 @@ app.post("/api/chat/action", async (c) => {
   });
 
   return c.json({ action, message: updatedMsg });
+});
+
+/* ------------------------------------------------------------------ */
+/* Notes (kept with the account, so they follow the student between    */
+/* devices). None of these routes asks eClass anything, except the AI  */
+/* route when the note's own course file is read.                      */
+/* ------------------------------------------------------------------ */
+
+/** `since`: only notes changed from then on, plus every note id (to drop the ones deleted elsewhere). */
+app.get("/api/notes", (c) => {
+  const u = requireUser(c);
+  const all = u.notes ?? [];
+  const since = Date.parse(c.req.query("since") ?? "");
+  const notes = Number.isFinite(since) ? all.filter((n) => Date.parse(n.updatedAt) >= since) : all;
+  return c.json({ notes, ids: all.map((n) => n.id), now: new Date().toISOString() });
+});
+
+app.put(
+  "/api/notes/:id",
+  bodyLimit({
+    maxSize: 1_500_000,
+    onError: (c) => c.json({ error: "This note is too large to save.", code: "note_too_large" }, 413),
+  }),
+  async (c) => {
+    const u = requireUser(c);
+    const id = c.req.param("id");
+    if (!NOTE_ID.test(id)) throw new HttpError(400, "Invalid note id");
+    const patch = NotePatch.parse(await c.req.json());
+    const el = u.settings.language === "el";
+    const notes = u.notes ?? [];
+    const prev = notes.find((n) => n.id === id);
+    if (!prev && notes.length >= NOTE_LIMITS.count) {
+      throw new HttpError(
+        409,
+        el
+          ? `Έχεις ήδη ${NOTE_LIMITS.count} σημειώσεις. Σβήσε κάποιες παλιές για να γράψεις νέες.`
+          : `You already have ${NOTE_LIMITS.count} notes. Delete some old ones to add new ones.`,
+        "notes_full",
+      );
+    }
+    const now = new Date().toISOString();
+    const next: Note = {
+      id,
+      title: patch.title ?? prev?.title ?? "",
+      body: patch.body ?? prev?.body ?? "",
+      // A note brought back after a delete keeps the date it was first written
+      createdAt: prev?.createdAt ?? (patch.createdAt && Number.isFinite(Date.parse(patch.createdAt)) ? patch.createdAt : now),
+      updatedAt: now,
+    };
+    const link = patch.link === null ? undefined : (patch.link ?? prev?.link);
+    if (link) next.link = link;
+    const sketch = patch.sketch === null ? undefined : (patch.sketch ?? prev?.sketch);
+    if (sketch && sketch.strokes.length > 0) next.sketch = sketch;
+    const drawings = patch.drawings === null ? undefined : (patch.drawings ?? prev?.drawings);
+    if (drawings && drawings.length > 0) next.drawings = drawings;
+    if (patch.pinned ?? prev?.pinned) next.pinned = true;
+    const remindAt = patch.remindAt === null ? undefined : (patch.remindAt ?? prev?.remindAt);
+    if (remindAt) {
+      next.remindAt = new Date(remindAt).toISOString();
+      // The same time keeps its "sent" mark; a new time is sent anew
+      if (prev?.reminded && prev.reminded === next.remindAt) next.reminded = prev.reminded;
+    }
+    if (prev?.byAssistant) next.byAssistant = true;
+
+    const others = notes.filter((n) => n.id !== id);
+    if (JSON.stringify(others).length + JSON.stringify(next).length > NOTE_LIMITS.totalBytes) {
+      throw new HttpError(
+        413,
+        el
+          ? "Ο χώρος των σημειώσεών σου γέμισε. Σβήσε παλιές σημειώσεις ή σχέδια για να αποθηκευτεί αυτή."
+          : "Your notes storage is full. Delete old notes or sketches so this one can be saved.",
+        "notes_storage_full",
+      );
+    }
+    users.update(u.id, (rec) => {
+      rec.notes = [...(rec.notes ?? []).filter((n) => n.id !== id), next];
+    });
+    return c.json({ note: next });
+  },
+);
+
+app.delete("/api/notes/:id", (c) => {
+  const u = requireUser(c);
+  const id = c.req.param("id");
+  users.update(u.id, (rec) => {
+    rec.notes = (rec.notes ?? []).filter((n) => n.id !== id);
+  });
+  return c.json({ ok: true });
+});
+
+app.post("/api/notes/ai", async (c) => {
+  const u = requireUser(c);
+  const request = NoteAiRequest.parse(await c.req.json());
+  try {
+    // The student pressed one of the note's AI tools: reading the note's own course file is their visit
+    const text = await asStudent(() => noteAssist(u, request));
+    return c.json({ text });
+  } catch (err) {
+    if (err instanceof AiQuotaError) throw err;
+    throw new HttpError(422, (err as Error).message);
+  }
 });
 
 /* ------------------------------------------------------------------ */

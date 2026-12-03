@@ -5,6 +5,7 @@ import type { NotificationItem } from "@myclass/shared";
 import { triageAnnouncements } from "./ai.js";
 import { randomId } from "./crypto.js";
 import { rememberDeadlines, sendDeadlineReminders, withKnownSubmission } from "./deadlines.js";
+import { sendNoteReminders } from "./notes.js";
 import { getConnectorForUser } from "./eclass/connector.js";
 import { withOrigin } from "./eclass/request-origin.js";
 import { DATA_DIR, env } from "./env.js";
@@ -270,6 +271,9 @@ export function startBackgroundPoller() {
     const now = Date.now();
     void sendDeadlineReminders(emitNotification, now).catch((err) =>
       console.warn("[reminders] failed:", (err as Error).message),
+    );
+    void sendNoteReminders(emitNotification, now).catch((err) =>
+      console.warn("[note reminders] failed:", (err as Error).message),
     );
     for (const u of users.all()) {
       if (!u.remember) continue;

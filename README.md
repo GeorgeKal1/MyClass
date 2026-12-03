@@ -16,7 +16,7 @@
 
 **myClass** connects to the Open eClass portals of Greek universities with each student's own account, through whatever their university uses to sign in: Apereo CAS, Shibboleth (SAML or CAS on the IdP), Keycloak, or eClass' own form. **20 universities** can sign in (see the table below); where a university has several portals (the University of Piraeus has four), they are read together and shown as one.
 
-It puts course files, announcements, deadlines, messages, `.zip` downloads, push notifications and an assistant that can act on eClass into one interface, built with **React + TypeScript + Tailwind CSS** and **Hono (Node.js)**.
+It puts course files, announcements, deadlines, eClass messages (read, write and reply), notes with drawings and reminders, `.zip` downloads, push notifications and an assistant that remembers and can act on eClass into one interface, built with **React + TypeScript + Tailwind CSS** and **Hono (Node.js)**.
 
 ---
 
@@ -51,10 +51,25 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 
 ### 4. Files and `.zip` downloads
 - **Browse course folders**: Navigate nested document folders and download individual lecture slides, PDFs, and lab exercises.
+- **Every PDF opens in the app**: PDFs are drawn by the app itself (pdf.js), so they show on every browser, also on Android (no built-in viewer), on iPhone (not only the first page) and when eClass sends a file without a PDF type. Page counter, zoom (buttons, Ctrl + wheel, pinch, double-click), selectable text, and a prompt for password-protected PDFs.
 - **Per-course `.zip`**: Download all files of a course at once (`/api/courses/:code/documents/zip`).
 - **Per-semester and all-courses `.zip`**: Download a whole semester (`Α_εξάμηνο.zip`) or every course, organized into `Εξάμηνο / Μάθημα / ...` folders.
 
-### 5. Assistant (Google Gemini)
+### 5. Messages
+- **Write to your course**: *New message* in Inbox → Messages picks a course, then the people eClass lets you write to there (teachers, or classmates and groups where the course allows it), with a subject, the text and eClass' own "also by email" option.
+- **Reply**: an open message has a *Reply* button. The answer goes to the sender with eClass' "Re:" subject and the message quoted below it.
+- **Through eClass' own forms**: messages are sent by eClass itself, so they appear there as sent by you. The compose page outside the course and `load_recipients.php` are used, so writing a message does not count as a visit to the course; only a portal without them falls back to the course's own compose page. Only you can send: the assistant and the background check never do.
+
+### 6. Notes
+- **Notes for what you study**: link a note to a course file, a deadline or a course, or keep it personal. On a computer the note and its file can sit side by side, and course files have a *Notes* button. Search, AI actions and a small chat per note.
+- **Drawings**: draw with pen, highlighter and eraser. Each drawing is either *In the text* (moves with the words) or *Free* (stays where you drag it, also over the text); the last choice is remembered.
+- **Reminders**: set a reminder on any note (in an hour, this evening, tomorrow, Monday, or a time you pick). It arrives as a notification and opens the note; a *Reminders* filter lists the upcoming ones.
+
+### 7. Assistant (Google Gemini)
+- **Chats that stay**: keep several chats, start a new one, find an old one by searching. Each chat is named after its first question.
+- **Memory**: what you tell it about yourself (goals, how you like answers) is kept for later chats, listed under *What it remembers*, and can be forgotten one by one or all at once. It also looks through earlier chats when you mention them.
+- **Files as context**: attach up to 4 course files, notes or files from your device (PDF, Word, PowerPoint, Excel, text) to a chat; it reads them for every question in that chat.
+- **Writes notes for you**: "remind me tomorrow at 9 to study" becomes a personal or deadline note with a reminder, shown in the chat with a link to it.
 - **Knows your courses**: Answers questions about your current assignments/projects, announcements, professors, uploaded files, and semester subjects.
 - **Asks before acting**: Can subscribe you to a course, unenroll you when a semester ends, or archive completed semesters. It always shows a confirmation card (`[Confirm] [Cancel]`) before changing anything on eClass.
 - **Joins the course you mean**: Say it the way you would ("γράψε με στην Ανάλυση 1", "ανάλυση ένα", "Analysis I", `ΤΜΑ117` typed on a Greek keyboard). The server looks the course up in the catalog before any card is shown, ignoring accents and reading `1` / `ένα` / `Ι` as the same numeral; a course code is also looked up in the department it belongs to. If several courses fit, the assistant lists them and asks; if a course is already joined, closed, or needs the teacher's registration code, it says so instead of showing a card that would fail.
@@ -63,15 +78,16 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 - **Summaries and study material**: Summarizes a lecture file, or turns it into flashcards, a quiz or exam-style questions with model answers. Password-locked PDFs get a clear message instead of an error.
 - **Announcement triage**: Sorts announcements into *Action needed* and *FYI*.
 
-### 6. Mobile and push notifications (PWA)
-- **Swipe navigation**: Swipe left and right on mobile to move between pages (`Home` ↔ `Courses` ↔ `Inbox` ↔ `AI Assistant` ↔ `Settings`).
+### 8. Mobile and push notifications (PWA)
+- **Swipe navigation**: Swipe left and right on mobile to move between pages (`Home` ↔ `Courses` ↔ `Inbox` ↔ `Assistant` ↔ `Notes` ↔ `My stats` ↔ `Settings`). The phone's bottom bar ends with Notes; the menu button next to the bell opens My stats and Settings.
+- **A sidebar that folds**: on a computer, hover the logo and click it to fold the sidebar to a strip of icons (and again to unfold it); the choice is kept per device.
 - **Installable (PWA)**: Add `myClass` to your phone's home screen on **Android** or **iOS (Safari 16.4+)** to run it full screen.
-- **Live updates and Web Push (VAPID)**: Background polling picks up new announcements, messages and deadlines and sends them through **Server-Sent Events (SSE)** and **Web Push** (`/sw.js`). Deadline reminders go out 24 hours and 1 hour before each deadline.
+- **Live updates and Web Push (VAPID)**: Background polling picks up new announcements, messages and deadlines and sends them through **Server-Sent Events (SSE)** and **Web Push** (`/sw.js`). Deadline reminders go out 24 hours and 1 hour before each deadline, and note reminders at the time you set.
 - **One inbox**: Notifications and course announcements share one list, with *Announcements* and *Action needed* filters.
 - **Read means read**: Opening a message marks it read straight away, clears its notification, and keeps it read even when eClass still lists it as new.
 - **Calendar feed and widget**: Subscribe to your deadlines as a calendar feed (Google Calendar, Apple Calendar), or add the deadlines widget on Windows 11.
 
-### 7. Languages, themes and accessibility
+### 9. Languages, themes and accessibility
 - **Bilingual**: Instant switch between **Greek (`ΕΛ`)** and **English (`EN`)**.
 - **Light and dark themes**: Follows the device, or pick one in Settings.
 - **Motion**: Course icons drift behind the sign-in screen and empty lists, nav icons make a small move when their tab opens, and the Inbox bell rings when something new arrives.
@@ -106,6 +122,8 @@ myClass/
 │   │       │   ├── unipi-curriculum.ts   # Semester mapping (Α'–Η') & academic-year filters
 │   │       │   └── universities.ts       # Registry of universities and their portals
 │   │       ├── ai.ts                     # Gemini AI assistant & tool calling
+│   │       ├── chat.ts                   # Assistant chats, attached files and memory
+│   │       ├── notes.ts                  # Notes the assistant writes, note reminders
 │   │       ├── crypto.ts                 # AES-256-GCM encryption utilities
 │   │       ├── poller.ts                 # Background notification poller & Web Push (VAPID)
 │   │       ├── read-state.ts             # Messages opened in myClass stay read
@@ -121,6 +139,12 @@ myClass/
 │       │   └── sw.js                     # Service Worker for Web Push notifications
 │       └── src/
 │           ├── App.tsx                   # Desktop & mobile swipe UI views
+│           ├── assistant.tsx             # The assistant: chats, memory, attached files
+│           ├── compose.tsx               # Writing and replying to eClass messages
+│           ├── notes.tsx                 # Notes, their links and reminders
+│           ├── sketch.tsx                # Drawings in notes (in the text or free)
+│           ├── docviewer.tsx             # Course file viewer, summaries and study cards
+│           ├── pdfview.tsx               # PDF viewer (pdf.js)
 │           ├── api.ts                    # Typed API client & Web Push registration
 │           ├── i18n.ts                   # Greek (el) & English (en) dictionary
 │           ├── motion.tsx                # Drifting icons, nav icon moves, the assistant's face

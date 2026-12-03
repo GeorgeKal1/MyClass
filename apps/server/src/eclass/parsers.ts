@@ -6,6 +6,7 @@ import type {
   Course,
   DocNode,
   Message,
+  MessageRecipient,
 } from "@myclass/shared";
 
 /**
@@ -561,6 +562,134 @@ export function parseMessageBodyHtml(html: string, baseUrl: string): { bodyHtml:
   });
 
   return { bodyHtml, attachments };
+}
+
+/* ------------------------------------------------------------------ */
+/* Writing messages (`/modules/message/index.php?upload=1`, the reply  */
+/* box of `inbox.php?mid=N`, both posting to `message_submit.php`)     */
+/* ------------------------------------------------------------------ */
+
+export interface MessageForm {
+  /** Absolute address of `message_submit.php` the form posts to. */
+  action: string;
+  /** Hidden inputs, the CSRF `token` among them (and `course` in a course message's reply box). */
+  fields: Record<string, string>;
+  /** The `recipients[]` choices the page offers; `selected` marks the ones already picked (a reply's sender). */
+  recipients: Array<MessageRecipient & { selected: boolean }>;
+  /** The course menu of the compose page opened outside a course: the courses that take messages. */
+  courses: Array<{ code: string; title: string }>;
+  /** The subject already filled in ("Re: ..." in a reply box). */
+  title?: string;
+  /** The text already filled in (a reply box quotes the message it answers). */
+  body?: string;
+  submitName: string;
+  submitValue: string;
+}
+
+/**
+ * The message form of a page, or `scope` inside it (`#replyBox` on a message's page). Null when the
+ * page has none: the course's Messages tool is off, or the portal does not let students write.
+ */
+export function parseMessageForm(html: string, pageUrl: string, scope?: string): MessageForm | null {
+  const $ = cheerio.load(html);
+  const root = scope ? $(scope) : $.root();
+  const form = root
+    .find("form")
+    .filter((_, f) => /message_submit\.php/i.test($(f).attr("action") ?? ""))
+    .first();
+  if (!form.length) return null;
+  const action = absUrl(pageUrl, form.attr("action"));
+  if (!action) return null;
+
+  const fields: Record<string, string> = {};
+  form.find("input[type='hidden'][name]").each((_, el) => {
+    const name = $(el).attr("name")!;
+    // A personal message's single preset recipient is chosen again by the caller
+    if (name === "recipients" || name === "recipients[]") return;
+    fields[name] = $(el).attr("value") ?? "";
+  });
+
+  const recipients: MessageForm["recipients"] = [];
+  form.find("select[name='recipients[]'] option").each((_, el) => {
+    const o = $(el);
+    const id = (o.attr("value") ?? "").trim();
+    if (!/^_?\d+$/.test(id) || o.attr("disabled") !== undefined) return;
+    if (recipients.some((r) => r.id === id)) return;
+    const name = o.text().replace(/\s+/g, " ").trim();
+    recipients.push({ id, name: name || id, ...(id.startsWith("_") ? { group: true } : {}), selected: o.attr("selected") !== undefined });
+  });
+
+  const courses: MessageForm["courses"] = [];
+  form.find("select[name='course'] option").each((_, el) => {
+    const code = ($(el).attr("value") ?? "").trim();
+    if (!code || code === "-1") return;
+    courses.push({ code, title: $(el).text().replace(/\s+/g, " ").trim() });
+  });
+
+  const submit = form.find("[type='submit'][name], button[name='submit']").first();
+  const title = form.find("input[name='message_title']").attr("value");
+  const body = form.find("textarea[name='body']").text();
+  return {
+    action,
+    fields,
+    recipients,
+    courses,
+    ...(title !== undefined ? { title } : {}),
+    ...(body ? { body } : {}),
+    submitName: submit.attr("name") || "submit",
+    submitValue: submit.attr("value") || submit.text().trim() || "Αποστολή",
+  };
+}
+
+/**
+ * `load_recipients.php`'s answer for one course: `{ "<user id>": "Surname Name (username)",
+ * "_<group id>": "Group" }`. Anything else (a login page, an error) gives null.
+ */
+export function parseMessageRecipientsJson(text: string): MessageRecipient[] | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return Array.isArray(data) && data.length === 0 ? [] : null;
+  const out: MessageRecipient[] = [];
+  for (const [id, label] of Object.entries(data as Record<string, unknown>)) {
+    if (!/^_?\d+$/.test(id) || typeof label !== "string") continue;
+    const name = cheerio.load(`<i>${label}</i>`)("i").text().replace(/\s+/g, " ").trim();
+    out.push({ id, name: name || id, ...(id.startsWith("_") ? { group: true } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The alert eClass shows after a form (its `Session::flash` message), if any. A message that went out
+ * but whose email copy failed for some recipients comes back as a "warning".
+ */
+export function parseFlashMessage(html: string): { kind: "success" | "error" | "warning" | "info"; text: string } | undefined {
+  const $ = cheerio.load(html);
+  const el = $(".alert-success, .alert-danger, .alert-warning, .alert-info").first();
+  const text = el.text().replace(/\s+/g, " ").trim();
+  if (!text) return undefined;
+  const kind = el.hasClass("alert-success")
+    ? "success"
+    : el.hasClass("alert-danger")
+      ? "error"
+      : el.hasClass("alert-warning")
+        ? "warning"
+        : "info";
+  return { kind, text };
+}
+
+/** The student's plain text as the HTML eClass stores: paragraphs, line breaks, nothing else. */
+export function plainTextToMessageHtml(text: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return text
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`)
+    .join("");
 }
 
 /* ------------------------------------------------------------------ */
