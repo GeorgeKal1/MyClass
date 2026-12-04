@@ -12,6 +12,7 @@ import {
   type NoteSketch,
 } from "@myclass/shared";
 import { motionReduced } from "./gestures";
+import { mathHtml, splitMath } from "./richtext";
 
 /* ================================================================== */
 /* A note's drawings: frames the student places, sizes and shapes       */
@@ -280,6 +281,29 @@ function placeDrawings(body: string, drawings: NoteDrawing[]): string {
   return value;
 }
 
+/** A formula of the text: where its LaTeX source starts, the source with its "$" marks, and what to draw. */
+type MathSpan = { from: number; raw: string; tex: string; display: boolean };
+
+/** The formulas of a note's text (never across a drawing), in order. */
+function mathSpans(value: string): MathSpan[] {
+  const out: MathSpan[] = [];
+  let pos = 0;
+  value.split(TOKEN).forEach((part, i) => {
+    if (i % 2) {
+      pos += part.length + 2;
+      return;
+    }
+    for (const p of splitMath(part)) {
+      if (p.kind === "math") out.push({ from: pos, raw: p.raw, tex: p.tex, display: p.display });
+      pos += p.kind === "math" ? p.raw.length : p.text.length;
+    }
+  });
+  return out;
+}
+
+/** The caret is in a formula's source: after its first character and up to its end. */
+const inSpan = (s: MathSpan, at: number) => at > s.from && at <= s.from + s.raw.length;
+
 const isFiller = (n: Node) => n instanceof HTMLElement && n.hasAttribute("data-filler");
 
 /** The text of the editor's content: drawings as their places, whatever else the browser made as lines. */
@@ -291,6 +315,12 @@ function serialize(root: Node): string {
       return;
     }
     if (node instanceof Element) {
+      // A drawn formula stands for its LaTeX source
+      const math = node.getAttribute("data-math");
+      if (math !== null) {
+        out += math;
+        return;
+      }
       const id = node.getAttribute("data-drawing");
       if (id) {
         out += tokenOf(id);
@@ -328,7 +358,7 @@ function pointAt(root: HTMLElement, at: number): [Node, number] {
         const len = (n as Text).data.length;
         if (left <= len) return [n, left];
         left -= len;
-      } else if (n instanceof Element && (n.hasAttribute("data-drawing") || n.tagName === "BR")) {
+      } else if (n instanceof Element && (n.hasAttribute("data-drawing") || n.hasAttribute("data-math") || n.tagName === "BR")) {
         const len = serialize({ childNodes: [n] } as unknown as Node).length;
         if (left < len) return [parent, i];
         left -= len;
@@ -462,6 +492,45 @@ export const NoteText = forwardRef<
     return host;
   };
 
+  /**
+   * The formula whose LaTeX source is showing, by where it starts in the text: the one tapped, or the
+   * one being typed. The others are drawn, and stand for their source like a drawing for its place.
+   */
+  const openMath = useRef<number | null>(null);
+  const mathHost = (raw: string, tex: string, display: boolean): HTMLSpanElement => {
+    const host = document.createElement("span");
+    host.setAttribute("data-math", raw);
+    host.contentEditable = "false";
+    host.className = display ? "note-math is-block" : "note-math";
+    host.title = el ? "Πάτα για να αλλάξεις τον τύπο" : "Tap to edit the formula";
+    host.innerHTML = mathHtml(tex, display);
+    return host;
+  };
+  /** Formulas whose source shows though the caret is not in them (typed, pasted) are drawn again. */
+  const settleMath = () => {
+    const root = textRef.current;
+    if (!root || composing.current) return;
+    const { value: now } = latest.current;
+    const at = document.activeElement === root ? selectionIn(root) : null;
+    const spans = mathSpans(now);
+    const open = openMath.current;
+    const keep = open !== null && at ? spans.find((s) => s.from === open && inSpan(s, at[0]) && inSpan(s, at[1])) : undefined;
+    openMath.current = keep ? open : null;
+    const drawn = root.querySelectorAll("[data-math]").length;
+    if (drawn !== spans.length - (keep ? 1 : 0)) paint(now, at);
+  };
+  /** A tap on a drawn formula shows its source, with the caret before its closing "$". */
+  const editMath = (host: HTMLElement) => {
+    const root = textRef.current;
+    const raw = host.getAttribute("data-math");
+    if (!root || raw === null || !host.parentNode) return;
+    const from = offsetOf(root, host.parentNode, [...host.parentNode.childNodes].indexOf(host));
+    openMath.current = from;
+    root.focus({ preventScroll: true });
+    const end = from + raw.length - (raw.startsWith("$$") || raw.startsWith("\\[") || raw.startsWith("\\(") ? 2 : 1);
+    paint(latest.current.value, [end, end]);
+  };
+
   /** Puts `next` in the editor, keeping the caret where it was (or at `at`). */
   const paint = (next: string, at?: [number, number] | null) => {
     const root = textRef.current;
@@ -469,9 +538,21 @@ export const NoteText = forwardRef<
     const keep = at ?? (document.activeElement === root ? selectionIn(root) : null);
     const made = hosts.current.size;
     const nodes: Node[] = [];
+    const open = openMath.current;
+    let pos = 0;
     next.split(TOKEN).forEach((part, i) => {
-      if (i % 2) nodes.push(hostFor(part));
-      else if (part) nodes.push(document.createTextNode(part.replace(/￼/g, "")));
+      if (i % 2) {
+        nodes.push(hostFor(part));
+        pos += part.length + 2;
+        return;
+      }
+      for (const p of splitMath(part)) {
+        // Formulas are drawn; the one being edited shows its source
+        if (p.kind === "math" && pos !== open) nodes.push(mathHost(p.raw, p.tex, p.display));
+        else if (p.kind === "math") nodes.push(document.createTextNode(p.raw));
+        else if (p.text) nodes.push(document.createTextNode(p.text.replace(/￼/g, "")));
+        pos += p.kind === "math" ? p.raw.length : p.text.length;
+      }
     });
     // Without it the browser shows no empty last line, and no caret beside a drawing at the end
     const filler = document.createElement("br");
@@ -520,6 +601,8 @@ export const NoteText = forwardRef<
       const root = textRef.current;
       const sel = root && selectionIn(root);
       if (sel) caret.current = sel[1];
+      // The caret left the formula being edited (or a typed one is complete): it is drawn
+      if (sel && document.activeElement === root) settleMath();
     };
     document.addEventListener("selectionchange", onSelectionChange);
     return () => document.removeEventListener("selectionchange", onSelectionChange);
@@ -1182,6 +1265,16 @@ export const NoteText = forwardRef<
         spellCheck
         className="note-text min-h-48 outline-none"
         onInput={readText}
+        onClick={(e) => {
+          const host = (e.target as Element).closest?.("[data-math]");
+          if (host instanceof HTMLElement && textRef.current?.contains(host)) editMath(host);
+        }}
+        onBlur={() => {
+          // Leaving the note draws every formula again
+          const root = textRef.current;
+          openMath.current = null;
+          if (root && root.querySelectorAll("[data-math]").length !== mathSpans(latest.current.value).length) paint(latest.current.value);
+        }}
         onCompositionStart={() => (composing.current = true)}
         onCompositionEnd={() => {
           composing.current = false;

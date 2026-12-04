@@ -21,6 +21,7 @@ import { safeHref, sanitizeHtml } from "./sanitize";
 import { weekdayShort } from "./format";
 import { SectionError, Skeleton } from "./ui";
 import { PortalFileViewer } from "./docviewer";
+import { RichText } from "./richtext";
 
 const locale = (lang: Lang) => (lang === "el" ? "el-GR" : "en-GB");
 
@@ -934,37 +935,13 @@ export function DocumentSummaryPanel({
       ) : error ? (
         <p className="text-sm text-[var(--danger)]">{error}</p>
       ) : (
-        <SummaryText text={summary ?? ""} />
+        <RichText text={summary ?? ""} className="text-sm leading-relaxed" />
       )}
       <p className="text-[0.6875rem] text-[var(--muted)] mt-2">
         {lang === "el"
           ? "Δημιουργήθηκε από AI — έλεγξε σημαντικές λεπτομέρειες στο πρωτότυπο."
           : "AI-generated — double-check important details in the original."}
       </p>
-    </div>
-  );
-}
-
-/** Renders "• " bullets and **bold** from AI text without injecting HTML. */
-function SummaryText({ text }: { text: string }) {
-  const lines = text.split("\n").filter((l) => l.trim());
-  const renderInline = (s: string) =>
-    s.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
-      part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2, -2)}</strong> : <React.Fragment key={i}>{part}</React.Fragment>,
-    );
-  return (
-    <div className="text-sm leading-relaxed space-y-1">
-      {lines.map((l, i) => {
-        const bullet = l.match(/^\s*(?:[•\-*]|\d+[.)])\s+(.*)$/);
-        return bullet ? (
-          <div key={i} className="flex gap-2 pl-1">
-            <span className="text-[var(--muted)]">•</span>
-            <span>{renderInline(bullet[1])}</span>
-          </div>
-        ) : (
-          <p key={i}>{renderInline(l)}</p>
-        );
-      })}
     </div>
   );
 }

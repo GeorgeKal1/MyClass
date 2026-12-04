@@ -1032,3 +1032,39 @@ html.dark .floating-icon {
 .logo-toggle:focus-visible .logo-toggle-logo {
   opacity: 0;
 }
+
+/* Formulas (KaTeX): in AI answers, and drawn in a note's text, where a tap shows the LaTeX source */
+.rich-text .katex {
+  font-size: 1.08em;
+}
+.math-block {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.125rem 0;
+}
+.math-block .katex-display {
+  margin: 0.25rem 0;
+}
+.note-math {
+  cursor: pointer;
+  border-radius: 0.375rem;
+  padding: 0 0.125rem;
+  transition: background-color 150ms ease-out;
+}
+.note-math:hover {
+  background: var(--surface-2);
+}
+.note-math .katex {
+  font-size: 1.05em;
+}
+.note-math.is-block {
+  display: inline-block;
+  width: 100%;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: top;
+}
+.note-math.is-block .katex-display {
+  margin: 0.375rem 0;
+}

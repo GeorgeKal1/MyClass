@@ -57,6 +57,7 @@ import { AiChat } from "./aichat";
 import { relativeDue } from "./features";
 import { motionReduced } from "./gestures";
 import { ActionSheet, useLongPress } from "./press";
+import { InlineText, RichText, splitMath } from "./richtext";
 
 /* ================================================================== */
 /* Notes: personal notes and notes on course files, deadlines and      */
@@ -1163,6 +1164,17 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{out}</>;
 }
 
+/** The start of a text, never cut inside a formula (a cut one would show as its LaTeX source). */
+function clipKeepingMath(text: string, max: number): string {
+  let at = 0;
+  for (const p of splitMath(text)) {
+    const len = p.kind === "math" ? p.raw.length : p.text.length;
+    if (at + len > max) return p.kind === "math" && at + len <= max * 2 ? text.slice(0, at + len) : text.slice(0, p.kind === "math" ? at : max);
+    at += len;
+  }
+  return text;
+}
+
 function NoteRow({
   lang,
   note,
@@ -1193,7 +1205,7 @@ function NoteRow({
         return `${start > 0 ? "…" : ""}${rest.slice(start, start + 160)}`;
       }
     }
-    return rest.slice(0, 160);
+    return clipKeepingMath(rest, 160);
   }, [note.body, note.title, title, query]);
   const link = note.link;
   const detail = link ? (link.kind === "course" ? link.courseCode : link.courseTitle || link.courseCode) : null;
@@ -1223,7 +1235,7 @@ function NoteRow({
       </span>
       {snippet ? (
         <span className="mt-0.5 text-xs text-[var(--muted)] line-clamp-2 break-words">
-          <Highlighted text={snippet} query={query} />
+          {query.trim() ? <Highlighted text={snippet} query={query} /> : <InlineText text={snippet} />}
         </span>
       ) : hasDrawing(note) ? (
         <span className="block mt-0.5 text-xs text-[var(--muted)]">{el ? "Σχέδιο" : "Sketch"}</span>
@@ -1828,8 +1840,8 @@ function AiResultCard({
           </div>
         ) : (
           <>
-            <div className="scroll-inside max-h-80 overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap break-words">
-              {state.text}
+            <div className="scroll-inside max-h-80 overflow-y-auto text-sm leading-relaxed break-words">
+              <RichText text={state.text} />
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
               {rewrites && (

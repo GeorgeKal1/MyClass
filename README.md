@@ -66,6 +66,7 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 ### 6. Notes
 - **Notes for what you study**: link a note to a course file, a deadline or a course, or keep it personal. On a computer the note and its file can sit side by side, and course files have a *Notes* button. Search, AI actions and a small chat per note.
 - **Drawings**: draw with pen, highlighter and eraser. Each drawing is either *In the text* (moves with the words) or *Free* (stays where you drag it, also over the text); the last choice is remembered.
+- **Formulas**: math written in LaTeX (`$x^2$` in a line, `$$...$$` on its own line) is drawn as a formula (KaTeX). Tap a formula to edit its source; it is drawn again when the caret leaves it.
 - **Reminders**: set a reminder on any note (in an hour, this evening, tomorrow, Monday, or a time you pick). It arrives as a notification and opens the note; a *Reminders* filter lists the upcoming ones.
 
 ### 7. Assistant (Google Gemini)
@@ -80,6 +81,7 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 - **Shows its work**: While it answers, the assistant lists each step as it goes ("Searching the catalog → 3 results", "Finding the course → ΑΝΑΛΥΣΗ Ι"), and its face reacts: it listens while you type, thinks while it works and smiles when it answers.
 - **Works without setup**: Uses the server's shared Gemini key (`GEMINI_API_KEY`, cheapest available Flash / Flash-Lite model picked automatically), limited to 15 requests per student per hour (`AI_HOURLY_LIMIT`). Students who add their own **Google AI Studio API key** (encrypted at rest) have no limit.
 - **Summaries and study material**: Summarizes a lecture file, or turns it into flashcards, a quiz or exam-style questions with model answers. Password-locked PDFs get a clear message instead of an error.
+- **Math as formulas**: every answer, summary, study set and note the AI writes puts math in LaTeX, and the app draws it as formulas instead of plain text.
 - **Announcement triage**: Sorts announcements into *Action needed* and *FYI*.
 
 ### 8. Mobile and push notifications (PWA)
@@ -148,6 +150,7 @@ myClass/
 │           ├── compose.tsx               # Writing and replying to eClass messages
 │           ├── notes.tsx                 # Notes, their links and reminders
 │           ├── press.tsx                 # Press and hold, and the phone's option sheet
+│           ├── richtext.tsx              # AI text: lists, bold and LaTeX formulas (KaTeX)
 │           ├── sketch.tsx                # Drawings in notes (in the text or free)
 │           ├── docviewer.tsx             # Course file viewer, summaries and study cards
 │           ├── pdfview.tsx               # PDF viewer (pdf.js)

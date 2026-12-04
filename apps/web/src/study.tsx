@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { ExamQuestion, Flashcard, Lang, Me, QuizQuestion, StudyKind, StudyMaterial } from "@myclass/shared";
 import { api } from "./api";
+import { InlineText, RichText } from "./richtext";
 
 /* ================================================================== */
 /* Documents: study material from one lecture file                     */
@@ -177,25 +178,6 @@ export function StudyPanel({
   );
 }
 
-/** Plain text with **bold** and line breaks, never HTML. */
-function RichText({ text, className }: { text: string; className?: string }) {
-  return (
-    <div className={className}>
-      {text.split("\n").map((line, i) => (
-        <p key={i} className={line.trim() ? undefined : "h-2"}>
-          {line.split(/(\*\*[^*]+\*\*)/g).map((part, j) =>
-            part.startsWith("**") && part.endsWith("**") ? (
-              <strong key={j}>{part.slice(2, -2)}</strong>
-            ) : (
-              <React.Fragment key={j}>{part}</React.Fragment>
-            ),
-          )}
-        </p>
-      ))}
-    </div>
-  );
-}
-
 /* ----------------------------- Flashcards ----------------------------- */
 
 function Flashcards({ lang, cards: initial }: { lang: Lang; cards: Flashcard[] }) {
@@ -331,7 +313,9 @@ function Quiz({ lang, questions }: { lang: Lang; questions: QuizQuestion[] }) {
                     <span className="font-semibold text-[var(--muted)] w-4 shrink-0">
                       {lang === "el" ? letters[j] : String.fromCharCode(65 + j)}
                     </span>
-                    <span className="flex-1">{opt}</span>
+                    <span className="flex-1">
+                      <InlineText text={opt} />
+                    </span>
                     {state === "right" && <CheckCircle2 className="w-4 h-4 text-[var(--ok)] shrink-0 mt-0.5" />}
                     {state === "wrong" && <XCircle className="w-4 h-4 text-[var(--danger)] shrink-0 mt-0.5" />}
                   </button>
@@ -339,7 +323,7 @@ function Quiz({ lang, questions }: { lang: Lang; questions: QuizQuestion[] }) {
               })}
             </div>
             {done && q.explanation && (
-              <p className="enter text-xs text-[var(--muted)] leading-relaxed">{q.explanation}</p>
+              <RichText text={q.explanation} className="enter text-xs text-[var(--muted)] leading-relaxed" />
             )}
           </fieldset>
         );

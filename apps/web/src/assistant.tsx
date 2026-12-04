@@ -38,6 +38,7 @@ import { CloseButton, Modal } from "./docviewer";
 import { FileBrowser, foldText, noteTitle } from "./notes";
 import { motionReduced } from "./gestures";
 import { ActionSheet, useLongPress } from "./press";
+import { RichText } from "./richtext";
 
 /* ================================================================== */
 /* The assistant: saved chats, files attached to a chat, what it keeps */
@@ -1338,65 +1339,8 @@ function AttachSheet({
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* An answer's text: bullets and bold, without raw Markdown or LaTeX   */
-/* ------------------------------------------------------------------ */
-
+/** An answer's text: the student's own as typed; the assistant's with lists, bold and formulas drawn. */
 export function FormattedChatText({ text, isUser }: { text: string; isUser?: boolean }) {
-  if (isUser) {
-    return <div>{text}</div>;
-  }
-
-  // Clean any raw LaTeX/Markdown symbols so chat replies read naturally
-  const cleaned = text
-    .replace(/\\text(?:bf|it|tt|rm)\{([^}]*)\}/g, "**$1**")
-    .replace(/\\(?:underline|emph)\{([^}]*)\}/g, "$1")
-    .replace(/\$\$([^$]+)\$\$/g, "$1")
-    .replace(/\$([^$\n]+)\$/g, "$1")
-    .replace(/(^|[\s(])_([^_\n]+)_([\s).,;:!?]|$)/g, "$1$2$3")
-    .replace(/`([^`\n]+)`/g, "$1");
-
-  const renderInlineBold = (line: string) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-        return (
-          <strong key={idx} className="font-semibold text-[var(--text)]">
-            {part.slice(2, -2)}
-          </strong>
-        );
-      }
-      return <React.Fragment key={idx}>{part.replace(/\*\*/g, "")}</React.Fragment>;
-    });
-  };
-
-  const lines = cleaned.split("\n");
-  return (
-    <div className="space-y-1">
-      {lines.map((rawLine, idx) => {
-        const trimmed = rawLine.trim();
-        if (!trimmed) {
-          return <div key={idx} className="h-1.5" />;
-        }
-        if (/^#{1,6}\s+/.test(trimmed)) {
-          const heading = trimmed.replace(/^#{1,6}\s+/, "");
-          return (
-            <div key={idx} className="font-semibold text-[13px] text-[var(--accent)] pt-1">
-              {renderInlineBold(heading)}
-            </div>
-          );
-        }
-        if (/^([-•*])\s+/.test(trimmed)) {
-          const content = trimmed.replace(/^([-•*])\s+/, "");
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="text-[var(--muted)] select-none">•</span>
-              <span className="flex-1">{renderInlineBold(content)}</span>
-            </div>
-          );
-        }
-        return <div key={idx}>{renderInlineBold(rawLine)}</div>;
-      })}
-    </div>
-  );
+  if (isUser) return <div>{text}</div>;
+  return <RichText text={text} />;
 }

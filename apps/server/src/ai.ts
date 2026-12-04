@@ -236,7 +236,7 @@ const OWN_DATA_TOOLS = [
         title: { type: "string", description: "Short title, in the student's language" },
         body: {
           type: "string",
-          description: "The note's text: plain text, '• ' bullets, no Markdown marks. For a deadline note, what is due and what to do.",
+          description: "The note's text: plain text, '• ' bullets, no Markdown marks; math in LaTeX inside $...$ or $$...$$. For a deadline note, what is due and what to do.",
         },
         kind: { type: "string", enum: ["personal", "deadline", "course"], description: "What the note is about" },
         courseCode: { type: "string", description: "For 'deadline' and 'course' notes: the course code" },
@@ -659,7 +659,7 @@ function runOwnDataTool(
           remindAt = at;
         }
         const title = str(args.title);
-        const body = str(args.body);
+        const body = normalizeMath(repairLatex(str(args.body)));
         if (!title && !body) return { error: "A note needs a title or text." };
         const note = addNote(user, { title, body, link, remindAt });
         onNote(note);
@@ -1204,11 +1204,11 @@ export async function summarizeCourseDocument(
   const system = opts.question
     ? `You read university course material for a student and answer their question using ONLY the document. ` +
       `Quote exact numbers, dates, requirements and formulas from the document. If the document does not contain the answer, say so. ` +
-      `Answer in ${languageName}, plain text, "• " bullets, **bold** only for key terms. No headings, no LaTeX.`
+      `Answer in ${languageName}, plain text, "• " bullets, **bold** only for key terms. No headings. ${MATH_RULE}`
     : `You summarize university course material for a busy student. Write in ${languageName}. ` +
       `Structure: one sentence on what the document is; then "• " bullets with the key ideas/definitions/results ` +
       `(max 8, each one line); then, if present, a line starting with "${lang === "el" ? "Παραδοτέα & προθεσμίες" : "Deliverables & deadlines"}:" listing ` +
-      `requirements, deadlines, submission format and grading weight exactly as written. Keep formulas readable in plain text (no LaTeX). ` +
+      `requirements, deadlines, submission format and grading weight exactly as written. Keep formulas exact. ${MATH_RULE} ` +
       `No headings, no preamble, no closing remarks. Max ~250 words.`;
 
   let raw: string;
@@ -1330,7 +1330,7 @@ export function parseJsonLoose(raw: string): unknown {
   }
 }
 
-const clip = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const clip = (v: unknown, max: number) => (typeof v === "string" ? normalizeMath(repairLatex(v)).trim().slice(0, max) : "");
 
 /** Validates and trims what the model returned into the shape the app renders. */
 export function normalizeStudyMaterial(kind: StudyKind, name: string, data: unknown): StudyMaterial {
@@ -1407,7 +1407,7 @@ export async function generateStudyMaterial(
   const system =
     `You create study material for a university student from their course file. Write all text in ${lang === "el" ? "Greek" : "English"} ` +
     "(keep technical terms, code and formulas as in the document). Use ONLY what the document teaches. " +
-    "Formulas in readable plain text (no LaTeX). Answer with JSON only, no prose around it.";
+    `${MATH_RULE} In the JSON strings double every backslash of LaTeX ("$\\\\frac{a}{b}$"). Answer with JSON only, no prose around it.`;
   try {
     const doc = await documentParts(user, courseCode, path, (filename) => `Document: "${filename}". ${STUDY_PROMPTS[kind]}`);
     const { response } = await geminiGenerate(user, async (auth) => ({
@@ -1488,8 +1488,8 @@ export async function noteAssist(user: UserRecord, req: NoteAiRequest): Promise<
 
   const languageName = el ? "Greek" : "English";
   const format =
-    'Plain text only: no Markdown marks (no #, no **, no backticks) and no LaTeX; formulas in readable plain text. Use "• " for bullets and ' +
-    `a short line of its own as a heading. Write in the language the note is written in; if that is unclear, in ${languageName}.`;
+    'Plain text only: no Markdown marks (no #, no **, no backticks). Use "• " for bullets and ' +
+    `a short line of its own as a heading. ${MATH_RULE} Write in the language the note is written in; if that is unclear, in ${languageName}.`;
   const system =
     req.action === "ask"
       ? "You are a study helper inside a university student's notes. Answer their question. Use their note and the attached course file " +
@@ -1575,8 +1575,8 @@ export async function askAboutDocument(
     "first: quote exact numbers, dates, requirements and formulas, and say where in it the answer is (a slide, page or section) " +
     "when that is clear. When the file does not cover the question, answer from general knowledge and say in a few words that " +
     "it is not from the file. Be concise, at most about 200 words unless they ask for more. " +
-    'Plain text only: no Markdown marks (no #, no **, no backticks) and no LaTeX; formulas in readable plain text. Use "• " for ' +
-    `bullets and a short line of its own as a heading. Write in the language of the question; if that is unclear, in ${languageName}.`;
+    'Plain text only: no Markdown marks (no #, no **, no backticks). Use "• " for ' +
+    `bullets and a short line of its own as a heading. ${MATH_RULE} Write in the language of the question; if that is unclear, in ${languageName}.`;
 
   // Earlier turns, alternating and starting with the student (what Gemini expects)
   const history: GeminiContent[] = [];
@@ -1859,7 +1859,8 @@ async function buildSystemInstruction(user: UserRecord, thread: ChatThreadRecord
     "STYLE",
     "- Reply in the student's language (Greek or English) and match their tone. Be concise: answer first, details after. No filler, no repeating the question.",
     ...styleLines(user),
-    "- Plain text, short paragraphs, '• ' bullets. Use **bold** only for key names, dates and numbers. No headings, tables, emojis, LaTeX or code blocks (unless the student asks for code).",
+    "- Plain text, short paragraphs, '• ' bullets. Use **bold** only for key names, dates and numbers. No headings, tables, emojis or code blocks (unless the student asks for code).",
+    `- ${MATH_RULE} Notes you write follow the same rule.`,
     "- Dates like 'Παρ 21 Νοε, 23:59' in Greek or 'Fri 21 Nov, 23:59' in English. Times are Europe/Athens.",
   ].join("\n");
 }
@@ -2155,13 +2156,10 @@ function styleLines(user: UserRecord): string[] {
 }
 
 function cleanReadableAssistantText(raw: string): string {
-  return raw
+  return keepMath(normalizeMath(raw), (text) => text
     // Strip LaTeX commands like \textbf{...}, \textit{...}, \texttt{...}, \underline{...}
     .replace(/\\text(?:bf|it|tt|rm)\{([^}]*)\}/g, "$1")
     .replace(/\\(?:underline|emph)\{([^}]*)\}/g, "$1")
-    // Strip inline/display LaTeX math delimiters $...$ or $$...$$ when wrapping text/identifiers
-    .replace(/\$\$([^$]+)\$\$/g, "$1")
-    .replace(/\$([^$\n]+)\$/g, "$1")
     // Convert markdown headings (### Title) into clean bold lines
     .replace(/^#{1,6}\s+(.+)$/gm, "**$1**")
     // Convert markdown bullet dashes at start of line into clean • bullets
@@ -2169,8 +2167,65 @@ function cleanReadableAssistantText(raw: string): string {
     // Strip italic underscores around phrases _(text)_ or _text_ (without touching filenames like Α_εξάμηνο)
     .replace(/(^|[\s(])_([^_\n]+)_([\s).,;:!?]|$)/g, "$1$2$3")
     // Strip backticks around course codes/filenames
-    .replace(/`([^`\n]+)`/g, "$1")
-    .trim();
+    .replace(/`([^`\n]+)`/g, "$1"),
+  ).trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* Math: every answer writes formulas in LaTeX, the app draws them      */
+/* ------------------------------------------------------------------ */
+
+/** The formatting rule for formulas, the same in every prompt (the app draws $…$ and $$…$$ with KaTeX). */
+export const MATH_RULE =
+  "Write math in LaTeX: every formula, equation, variable with an index or exponent, fraction, root, sum, integral, matrix, " +
+  "set or logic expression and every math symbol goes inside $...$ in the line, or $$...$$ on a line of its own for a longer one " +
+  "(for example $x_1^2 + x_2^2$, $\\frac{a}{b}$, $O(n \\log n)$, $$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$). Never use \\( \\) or \\[ \\]. " +
+  "Words, names, dates, plain numbers and prices stay outside $ (5 €, not $5$), and code stays code.";
+
+/** Formulas as the app draws them, the same pattern as the web app's renderer (richtext.tsx). */
+const MATH_SPAN =
+  /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<![\\$\p{L}\p{N}])\$(?![\s$])((?:\\\$|[^$\n])+?)(?<![\s\\])\$(?![\p{L}\p{N}$])/gu;
+
+/** `\(…\)` and `\[…\]` written the one way the app reads everywhere, notes included: `$…$` and `$$…$$`. */
+export function normalizeMath(text: string): string {
+  return text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex: string) => `$$${tex.trim()}$$`).replace(/\\\(([\s\S]+?)\\\)/g, (_m, tex: string) => `$${tex.trim()}$`);
+}
+
+/** Runs `clean` on the text around the formulas only: Markdown clean-ups never touch a formula's `_` or `*`. */
+function keepMath(text: string, clean: (text: string) => string): string {
+  const kept: string[] = [];
+  const marked = text.replace(MATH_SPAN, (m) => `\u0000${kept.push(m) - 1}\u0000`);
+  return clean(marked).replace(/\u0000(\d+)\u0000/g, (_m, i: string) => kept[Number(i)] ?? "");
+}
+
+/** LaTeX commands whose backslash JSON reads as an escape: `\neq` becomes a line break and "eq". */
+const BROKEN_N = /^n(?:eq|abla|u|ot|e|ewline|i|leq|geq|mid|exists|eg|subseteq|parallel|Rightarrow|Leftrightarrow)(?![a-zA-Z])/;
+
+/**
+ * A model that writes "\frac" in JSON without doubling the backslash gets a form feed and "rac" back
+ * (`\b`, `\f`, `\t`, `\r`, `\n` are JSON escapes). The LaTeX command is put back: \b and \f always, \t
+ * and \r before a math command, \n before one inside a formula opened on the same line.
+ */
+export function repairLatex(text: string): string {
+  const fixed = text
+    .replace(/\x08(?=[a-zA-Z])/g, "\\b")
+    .replace(/\x0c(?=[a-zA-Z])/g, "\\f")
+    .replace(/\t(?=(?:heta|imes|au|anh?|ext|extbf|extit|ilde|op|o|riangle|frac)(?![a-zA-Z]))/g, "\\t")
+    .replace(/\r(?=ight|(?:ho|angle|ceil|floor|brace|m)(?![a-zA-Z]))/g, "\\r");
+  if (!fixed.includes("\n")) return fixed;
+  let out = "";
+  for (let i = 0; i < fixed.length; i++) {
+    if (fixed[i] === "\n") {
+      const line = out.slice(out.lastIndexOf("\n") + 1);
+      const open = (line.match(/(?<!\\)\$/g)?.length ?? 0) % 2 === 1;
+      if (open && BROKEN_N.test(`n${fixed.slice(i + 1, i + 16)}`)) {
+        out += "\\n";
+        continue;
+      }
+    }
+    out += fixed[i];
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ */

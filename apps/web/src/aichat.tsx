@@ -3,6 +3,7 @@ import { RefreshCw, Send } from "lucide-react";
 import type { Lang } from "@myclass/shared";
 import { AiBot, setAiMood } from "./motion";
 import { motionReduced } from "./gestures";
+import { RichText } from "./richtext";
 
 /* ================================================================== */
 /* A short chat with the AI about one thing: a note, a course file      */
@@ -125,11 +126,11 @@ export function AiChat({
             ) : (
               <div key={t.id} className="flex flex-col items-start gap-1">
                 <div
-                  className={`wrap-any max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                    t.failed ? "bg-[var(--danger-soft)] text-[var(--danger)]" : "bg-[var(--surface-2)]"
+                  className={`wrap-any max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                    t.failed ? "bg-[var(--danger-soft)] text-[var(--danger)] whitespace-pre-wrap" : "bg-[var(--surface-2)]"
                   }`}
                 >
-                  {t.text}
+                  {t.failed ? t.text : <RichText text={t.text} />}
                 </div>
                 {!t.failed && answerAction?.(t)}
               </div>
