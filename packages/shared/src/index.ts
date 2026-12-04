@@ -250,6 +250,8 @@ export interface AssignmentDetail {
   submitted: boolean;
   grade?: string;
   attachments: Attachment[];
+  /** The files the student handed in, opened through myClass. */
+  submittedFiles?: Attachment[];
   canSubmit: boolean;
   submissionType: "file" | "text" | "none";
   maxFiles: number;
@@ -579,6 +581,12 @@ export interface ChatThreadSummary {
 
 export interface ChatThread extends ChatThreadSummary {
   messages: ChatMessage[];
+}
+
+/** How the student writes, as the assistant learned it from their messages (shown with the memory, can be cleared). */
+export interface ChatStyle {
+  text: string;
+  at: string;
 }
 
 /** A fact about the student the assistant keeps between chats (they can see and delete each one). */

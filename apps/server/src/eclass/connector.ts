@@ -36,6 +36,7 @@ import {
   parseMessageRecipientsJson,
   parseMobileCoursesXml,
   plainTextToMessageHtml,
+  rewriteHtmlLinks,
   type MessageForm,
   isFirewallBlock,
   isLoggedOutPage,
@@ -1426,17 +1427,18 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       const parsed = P(portalBase).assignmentDetail(html, finalUrl);
       const fullId = `${courseCode}:${id}`;
       const known = user.deadlines?.find((d) => d.id.toUpperCase() === fullId.toUpperCase());
+      // Files on the portal open through myClass (the student's eClass session is on the server)
+      const viaApp = (url: string) => `/api/courses/${encodeURIComponent(courseCode)}/proxy?url=${encodeURIComponent(url)}`;
+      const fileLinks = new Set([...parsed.attachments, ...(parsed.submittedFiles ?? [])].map((a) => a.url));
       const detail: AssignmentDetail = {
         id: fullId,
         courseCode,
         title: known?.title ?? parsed.title ?? `#${id}`,
-        descriptionHtml: parsed.descriptionHtml,
+        descriptionHtml: rewriteHtmlLinks(parsed.descriptionHtml, (href) => (fileLinks.has(href) ? viaApp(href) : undefined)),
         deadline: known?.deadline,
-        submitted: Boolean(parsed.existingSubmission) || Boolean(known?.submitted),
-        attachments: parsed.attachments.map((a) => ({
-          name: a.name,
-          url: `/api/courses/${encodeURIComponent(courseCode)}/proxy?url=${encodeURIComponent(a.url)}`,
-        })),
+        submitted: Boolean(parsed.existingSubmission) || Boolean(parsed.submittedFiles?.length) || Boolean(known?.submitted),
+        attachments: parsed.attachments.map((a) => ({ name: a.name, url: viaApp(a.url) })),
+        submittedFiles: (parsed.submittedFiles ?? []).map((a) => ({ name: a.name, url: viaApp(a.url) })),
         canSubmit: parsed.canSubmit,
         submissionType: parsed.submissionType,
         maxFiles: parsed.maxFiles,
@@ -1659,7 +1661,16 @@ function createLiveConnector(user: UserRecord, uni: University, passwordOverride
       if (parsed.protocol !== "https:" || !isOnPortal(parsed, portalBase)) {
         throw new Error("This file is not on your eClass portal");
       }
-      return downloadFromPortal(portalBase, parsed.toString(), decodeURIComponent(parsed.pathname.split("/").pop() || "download"));
+      const file = await downloadFromPortal(portalBase, parsed.toString(), decodeURIComponent(parsed.pathname.split("/").pop() || "download"));
+      // A page instead of a file: eClass no longer has it (or won't give it), and its page must not open as one
+      if (/text\/html/i.test(file.contentType)) {
+        throw new Error(
+          user.settings.language === "el"
+            ? "Το eClass δεν έδωσε το αρχείο: ίσως αφαιρέθηκε. Άνοιξέ το από το eClass."
+            : "eClass did not send the file: it may have been removed. Open it on eClass.",
+        );
+      }
+      return file;
     },
     async streamCourseZip(courseCode: string) {
       const portalBase = resolvePortalBase(courseCode);

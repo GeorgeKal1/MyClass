@@ -136,6 +136,8 @@ export interface UserRecord {
     memory?: ChatMemoryItem[];
     /** Text of files from the student's device attached to chats, by id. */
     uploads?: Record<string, { name: string; text: string; at: string }>;
+    /** How the student writes, learned from their messages (they can see and clear it). */
+    style?: { text: string; at: string; basis: number };
   };
 }
 
@@ -146,6 +148,10 @@ export interface ChatThreadRecord {
   updatedAt: string;
   messages: ChatMessage[];
   files: ChatFile[];
+  /** Who named the chat: the assistant after its first answers, or the student (then it stays). */
+  titleBy?: "ai" | "student";
+  /** Messages in the chat when the assistant named it. */
+  titledAt?: number;
 }
 
 interface SessionRecord {

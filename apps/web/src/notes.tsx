@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useStat
 import { createPortal } from "react-dom";
 import {
   Bell,
+  BellOff,
   BellRing,
   BookOpen,
   CalendarClock,
@@ -13,6 +14,7 @@ import {
   Ellipsis,
   FileText,
   Folder,
+  FolderOpen,
   GraduationCap,
   Link2,
   ListChecks,
@@ -54,6 +56,7 @@ import { drawingsOf, hasDrawing, maskDrawings, NoteText, stripDrawings, type Not
 import { AiChat } from "./aichat";
 import { relativeDue } from "./features";
 import { motionReduced } from "./gestures";
+import { ActionSheet, useLongPress } from "./press";
 
 /* ================================================================== */
 /* Notes: personal notes and notes on course files, deadlines and      */
@@ -714,6 +717,16 @@ export function NotesView({
     }
   };
 
+  /** Delete from the list's long-press menu: the note open now closes as usual, another just leaves the list. */
+  const deleteFromList = (id: string) => {
+    if (id === selectedId) {
+      deleteNote(id);
+      return;
+    }
+    const gone = store.remove(id);
+    if (gone && !isEmptyNote(gone)) setUndo(gone);
+  };
+
   const pickLink = (link: NoteLink) => {
     setPicker(null);
     if (note) store.update(note.id, { link });
@@ -759,6 +772,9 @@ export function NotesView({
       onFilter={setFilter}
       selectedId={selectedId}
       onOpen={open}
+      onPin={(n) => store.update(n.id, { pinned: !n.pinned })}
+      onClearReminder={(n) => store.update(n.id, { remindAt: null })}
+      onDelete={(n) => deleteFromList(n.id)}
       onNew={() => newNote()}
       loaded={store.loaded}
       loadError={store.loadError}
@@ -928,6 +944,9 @@ function NoteList({
   onFilter,
   selectedId,
   onOpen,
+  onPin,
+  onClearReminder,
+  onDelete,
   onNew,
   loaded,
   loadError,
@@ -943,6 +962,9 @@ function NoteList({
   onFilter: (f: Filter) => void;
   selectedId: string | null;
   onOpen: (id: string) => void;
+  onPin: (n: Note) => void;
+  onClearReminder: (n: Note) => void;
+  onDelete: (n: Note) => void;
   onNew: () => void;
   loaded: boolean;
   loadError: string | null;
@@ -950,6 +972,8 @@ function NoteList({
   scrollInside: boolean;
 }) {
   const el = lang === "el";
+  /** The note whose long-press menu is open (phones). */
+  const [sheetNote, setSheetNote] = useState<Note | null>(null);
   const filters: Array<[Filter, string]> = [
     ["all", el ? "Όλες" : "All"],
     ["file", el ? "Αρχεία" : "Files"],
@@ -1071,12 +1095,45 @@ function NoteList({
           <ul className="space-y-0.5">
             {notes.map((n) => (
               <li key={n.id}>
-                <NoteRow lang={lang} note={n} query={query} active={n.id === selectedId} onOpen={() => onOpen(n.id)} />
+                <NoteRow
+                  lang={lang}
+                  note={n}
+                  query={query}
+                  active={n.id === selectedId}
+                  onOpen={() => onOpen(n.id)}
+                  onLongPress={() => setSheetNote(n)}
+                />
               </li>
             ))}
           </ul>
         )}
       </div>
+      {sheetNote && (
+        <ActionSheet
+          lang={lang}
+          title={noteTitle(sheetNote, lang)}
+          subtitle={editedAgo(sheetNote.updatedAt, lang)}
+          onClose={() => setSheetNote(null)}
+          actions={[
+            { label: el ? "Άνοιγμα" : "Open", icon: <FolderOpen className="w-5 h-5" />, onSelect: () => onOpen(sheetNote.id) },
+            {
+              label: sheetNote.pinned ? (el ? "Ξεκαρφίτσωμα" : "Unpin") : el ? "Καρφίτσωμα στην κορυφή" : "Pin to the top",
+              icon: sheetNote.pinned ? <PinOff className="w-5 h-5" /> : <Pin className="w-5 h-5" />,
+              onSelect: () => onPin(sheetNote),
+            },
+            ...(upcoming(sheetNote)
+              ? [
+                  {
+                    label: el ? "Κατάργηση υπενθύμισης" : "Remove the reminder",
+                    icon: <BellOff className="w-5 h-5" />,
+                    onSelect: () => onClearReminder(sheetNote),
+                  },
+                ]
+              : []),
+            { label: el ? "Διαγραφή" : "Delete", icon: <Trash2 className="w-5 h-5" />, onSelect: () => onDelete(sheetNote), danger: true },
+          ]}
+        />
+      )}
     </div>
   );
 }
@@ -1106,8 +1163,24 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{out}</>;
 }
 
-function NoteRow({ lang, note, query, active, onOpen }: { lang: Lang; note: Note; query: string; active: boolean; onOpen: () => void }) {
+function NoteRow({
+  lang,
+  note,
+  query,
+  active,
+  onOpen,
+  onLongPress,
+}: {
+  lang: Lang;
+  note: Note;
+  query: string;
+  active: boolean;
+  onOpen: () => void;
+  /** Press and hold on a phone: the note's menu (pin, delete). */
+  onLongPress: () => void;
+}) {
   const el = lang === "el";
+  const press = useLongPress(onLongPress);
   const title = noteTitle(note, lang);
   // The snippet: around the first match while searching, otherwise the start of the text under the title
   const snippet = useMemo(() => {
@@ -1129,8 +1202,9 @@ function NoteRow({ lang, note, query, active, onOpen }: { lang: Lang; note: Note
     <button
       type="button"
       onClick={onOpen}
+      {...press}
       aria-current={active ? "true" : undefined}
-      className={`w-full text-left px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
+      className={`long-press w-full text-left px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
         active ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--surface-2)]"
       }`}
     >

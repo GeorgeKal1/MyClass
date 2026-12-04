@@ -590,9 +590,69 @@ function FileChat({ lang, courseCode, node }: { lang: Lang; courseCode: string; 
 const textMemo = new Map<string, { text?: string; reason?: string }>();
 
 /** The file itself: a PDF, image or player frame, or its text. Also shown beside a note (Notes). */
-export function FilePreview({ lang, courseCode, node }: { lang: Lang; courseCode: string; node: DocNode }) {
+/**
+ * A file linked from an eClass page (an assignment's own file, or one the student handed in), opened
+ * through myClass. Only the preview: summaries and study read course Documents only.
+ */
+export function PortalFileViewer({
+  lang,
+  courseCode,
+  name,
+  url,
+  onClose,
+}: {
+  lang: Lang;
+  courseCode: string;
+  name: string;
+  /** The app's address for it (`/api/courses/…/proxy?url=…`). */
+  url: string;
+  onClose: () => void;
+}) {
   const el = lang === "el";
-  const kind = previewKind(node.name);
+  const node: DocNode = { path: url, name, isDir: false, downloadUrl: url };
+  return (
+    <Modal onClose={onClose} labelledBy="portal-file-title" className="h-full sm:h-[min(90vh,1000px)] sm:max-w-5xl" swipeDownToClose>
+      <div aria-hidden className="sm:hidden mx-auto mt-2 h-1 w-10 rounded-full bg-[var(--border)]" />
+      <header className="flex items-start gap-3 px-4 sm:px-5 pt-3 sm:pt-4 pb-3 border-b border-[var(--border)]">
+        <FileText className="hidden sm:block w-5 h-5 mt-0.5 text-[var(--muted)] shrink-0" />
+        <h2 id="portal-file-title" className="min-w-0 flex-1 pt-1.5 sm:pt-0 text-base leading-snug break-words line-clamp-2">
+          {name}
+        </h2>
+        <a
+          href={url}
+          aria-label={el ? "Λήψη" : "Download"}
+          title={el ? "Λήψη" : "Download"}
+          className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-sm font-medium text-[var(--text)] border border-[var(--border)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+        >
+          <Download className="w-4 h-4" />
+          <span className="hidden sm:inline">{el ? "Λήψη" : "Download"}</span>
+        </a>
+        <CloseButton lang={lang} onClick={onClose} />
+      </header>
+      <div className="flex-1 min-h-0 relative overflow-hidden bg-[var(--bg)]">
+        <div className="absolute inset-0">
+          <FilePreview lang={lang} courseCode={courseCode} node={node} textPreview={false} />
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function FilePreview({
+  lang,
+  courseCode,
+  node,
+  textPreview = true,
+}: {
+  lang: Lang;
+  courseCode: string;
+  node: DocNode;
+  /** Word, slides and plain text are read from course Documents only; elsewhere they are downloaded. */
+  textPreview?: boolean;
+}) {
+  const el = lang === "el";
+  const found = previewKind(node.name);
+  const kind = found === "text" && !textPreview ? "none" : found;
   const fileUrl = node.downloadUrl ? `${node.downloadUrl}&inline=1` : null;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   /** A PDF's bytes: the app draws it itself (pdf.js), the same on every browser. */

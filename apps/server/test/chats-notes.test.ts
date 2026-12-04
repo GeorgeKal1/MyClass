@@ -90,6 +90,64 @@ describe("chats", () => {
     expect(chat.searchChats(store.users.get(u.id)!, "Ανάλυση", a.id)).toHaveLength(0);
   });
 
+  it("finds chats by what was said inside them, for the list's search", () => {
+    const u = makeUser("search-b");
+    const a = chat.createThread(u, "Γεια");
+    const b = chat.createThread(u, "Πλάνο");
+    store.users.update(u.id, () => {
+      a.messages.push(msg("user", "Πώς κάνω normalization σε 3NF;", "2026-11-01T10:00:00.000Z"));
+      b.messages.push(msg("user", "Φτιάξε πλάνο διαβάσματος", "2026-12-01T10:00:00.000Z"));
+    });
+    const read = store.users.get(u.id)!;
+    expect(chat.searchThreadIds(read, "NORMALIZATION")).toEqual([a.id]);
+    expect(chat.searchThreadIds(read, "πλανο")).toEqual([b.id]);
+    expect(chat.searchThreadIds(read, "x")).toEqual([]);
+  });
+
+  it("names a chat once it has an answer, again once if it began with a greeting, never after the student renamed it", () => {
+    const u = makeUser("titles-a");
+    const t = chat.createThread(u, "γεια");
+    expect(ai.wantsChatTitle(t)).toBe(false);
+    t.messages.push(msg("user", "γεια", "2026-12-01T10:00:00.000Z"), msg("assistant", "Γεια σου!", "2026-12-01T10:00:02.000Z"));
+    expect(ai.wantsChatTitle(t)).toBe(true);
+    t.titleBy = "ai";
+    t.titledAt = 2;
+    expect(ai.wantsChatTitle(t)).toBe(false);
+    t.messages.push(msg("user", "Τι προθεσμίες έχω;", "2026-12-01T10:01:00.000Z"), msg("assistant", "Δύο.", "2026-12-01T10:01:02.000Z"));
+    expect(ai.wantsChatTitle(t)).toBe(true);
+    t.titledAt = 4;
+    expect(ai.wantsChatTitle(t)).toBe(false);
+    chat.patchThread(u, t.id, { title: "Δικό μου όνομα" });
+    const read = chat.findThread(store.users.get(u.id)!, t.id)!;
+    expect(read).toMatchObject({ title: "Δικό μου όνομα", titleBy: "student" });
+    expect(ai.wantsChatTitle(read)).toBe(false);
+  });
+
+  it("cleans the titles and the writing style the AI sends back", () => {
+    expect(ai.cleanChatTitle(' "Προθεσμίες εβδομάδας." ')).toBe("Προθεσμίες εβδομάδας");
+    expect(ai.cleanChatTitle("«Normalization στις ΒΔ»")).toBe("Normalization στις ΒΔ");
+    expect(ai.cleanChatTitle(42)).toBe("");
+    expect(ai.cleanStyleText("- Writes Greeklish\n* Very short messages\n\n• Informal")).toBe(
+      "- Writes Greeklish\n- Very short messages\n- Informal",
+    );
+    expect(ai.cleanStyleText(null)).toBe("");
+  });
+
+  it("learns how the student writes after a few messages, and only from new ones once forgotten", () => {
+    const u = makeUser("style-a");
+    expect(ai.wantsStyleUpdate(u, 3)).toBe(false);
+    expect(ai.wantsStyleUpdate(u, 4)).toBe(true);
+    store.users.update(u.id, (rec) => {
+      rec.chat.style = { text: "- Informal", at: "2026-12-01T10:00:00.000Z", basis: 4 };
+    });
+    const read = store.users.get(u.id)!;
+    expect(chat.styleOf(read)).toEqual({ text: "- Informal", at: "2026-12-01T10:00:00.000Z" });
+    expect(ai.wantsStyleUpdate(read, 11)).toBe(false);
+    expect(ai.wantsStyleUpdate(read, 12)).toBe(true);
+    chat.forgetStyle(read);
+    expect(chat.styleOf(store.users.get(u.id)!)).toBeUndefined();
+  });
+
   it("remembers a fact once and forgets it", () => {
     const u = makeUser("memory-a");
     const m = chat.remember(u, "Prefers short answers in English");

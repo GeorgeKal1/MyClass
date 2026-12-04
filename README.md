@@ -52,6 +52,8 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 ### 4. Files and `.zip` downloads
 - **Browse course folders**: Navigate nested document folders and download individual lecture slides, PDFs, and lab exercises.
 - **Every PDF opens in the app**: PDFs are drawn by the app itself (pdf.js), so they show on every browser, also on Android (no built-in viewer), on iPhone (not only the first page) and when eClass sends a file without a PDF type. Page counter, zoom (buttons, Ctrl + wheel, pinch, double-click), selectable text, and a prompt for password-protected PDFs.
+- **Back goes one step**: in a course every folder and tab you open is one step, so Back (the app's, the browser's or the phone's back gesture) goes up one level at a time instead of straight to the course list.
+- **Assignment files**: an assignment lists the files you handed in apart from the teacher's files. Both, and file links in its description, open in the app; if eClass answers with a page instead of the file, you get a clear message.
 - **Per-course `.zip`**: Download all files of a course at once (`/api/courses/:code/documents/zip`).
 - **Per-semester and all-courses `.zip`**: Download a whole semester (`Α_εξάμηνο.zip`) or every course, organized into `Εξάμηνο / Μάθημα / ...` folders.
 
@@ -66,8 +68,9 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 - **Reminders**: set a reminder on any note (in an hour, this evening, tomorrow, Monday, or a time you pick). It arrives as a notification and opens the note; a *Reminders* filter lists the upcoming ones.
 
 ### 7. Assistant (Google Gemini)
-- **Chats that stay**: keep several chats, start a new one, find an old one by searching. Each chat is named after its first question.
+- **Chats that stay**: keep several chats and start a new one. After its first answer a chat gets a short title of what it is about (named again once if it began with just a greeting); older chats are titled the next time the Assistant opens. Rename a chat yourself (the pencil, or press and hold on a phone) and it keeps your name. Search finds a chat by its title or by anything said in it.
 - **Memory**: what you tell it about yourself (goals, how you like answers) is kept for later chats, listed under *What it remembers*, and can be forgotten one by one or all at once. It also looks through earlier chats when you mention them.
+- **Learns how you write**: after a few messages it keeps a short description of how you write (Greek, English or Greeklish, how formal, how long your messages are, how long you like answers) and answers to match, still in Greek with accents unless you ask otherwise. It is updated as you write, shown under *What it remembers* and can be forgotten; after that it learns only from new messages.
 - **Files as context**: attach up to 4 course files, notes or files from your device (PDF, Word, PowerPoint, Excel, text) to a chat; it reads them for every question in that chat.
 - **Writes notes for you**: "remind me tomorrow at 9 to study" becomes a personal or deadline note with a reminder, shown in the chat with a link to it.
 - **Knows your courses**: Answers questions about your current assignments/projects, announcements, professors, uploaded files, and semester subjects.
@@ -80,6 +83,7 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 
 ### 8. Mobile and push notifications (PWA)
 - **Swipe navigation**: Swipe left and right on mobile to move between pages (`Home` ↔ `Courses` ↔ `Inbox` ↔ `Assistant` ↔ `Notes` ↔ `My stats` ↔ `Settings`). The phone's bottom bar ends with Notes; the menu button next to the bell opens My stats and Settings.
+- **Press and hold**: on a phone, press and hold a note (Open, Pin, Remove reminder, Delete) or a chat (Open, Rename, Delete) for its options.
 - **A sidebar that folds**: on a computer, hover the logo and click it to fold the sidebar to a strip of icons (and again to unfold it); the choice is kept per device.
 - **Installable (PWA)**: Add `myClass` to your phone's home screen on **Android** or **iOS (Safari 16.4+)** to run it full screen.
 - **Live updates and Web Push (VAPID)**: Background polling picks up new announcements, messages and deadlines and sends them through **Server-Sent Events (SSE)** and **Web Push** (`/sw.js`). Deadline reminders go out 24 hours and 1 hour before each deadline, and note reminders at the time you set.
@@ -142,6 +146,7 @@ myClass/
 │           ├── assistant.tsx             # The assistant: chats, memory, attached files
 │           ├── compose.tsx               # Writing and replying to eClass messages
 │           ├── notes.tsx                 # Notes, their links and reminders
+│           ├── press.tsx                 # Press and hold, and the phone's option sheet
 │           ├── sketch.tsx                # Drawings in notes (in the text or free)
 │           ├── docviewer.tsx             # Course file viewer, summaries and study cards
 │           ├── pdfview.tsx               # PDF viewer (pdf.js)

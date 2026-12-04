@@ -13,6 +13,7 @@ import type {
   ChatFile,
   ChatFileInput,
   ChatMemoryItem,
+  ChatStyle,
   ChatMessage,
   ChatStreamEvent,
   ChatThread,
@@ -293,7 +294,10 @@ export const api = {
   noteAi: (payload: NoteAiRequest) =>
     req<{ text: string }>("/api/notes/ai", { method: "POST", body: JSON.stringify(payload) }),
 
-  chatThreads: () => req<{ threads: ChatThreadSummary[]; memory: ChatMemoryItem[] }>("/api/chat/threads"),
+  chatThreads: () =>
+    req<{ threads: ChatThreadSummary[]; memory: ChatMemoryItem[]; style: ChatStyle | null; naming?: boolean }>("/api/chat/threads"),
+  searchChats: (q: string) => req<{ ids: string[] }>(`/api/chat/search?q=${encodeURIComponent(q)}`),
+  forgetChatStyle: () => req<{ ok: boolean }>("/api/chat/style", { method: "DELETE" }),
   chatThread: (id: string) => req<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(id)}`),
   createChatThread: (files: ChatFileInput[]) =>
     req<{ thread: ChatThreadSummary }>("/api/chat/threads", { method: "POST", body: JSON.stringify({ files }) }),

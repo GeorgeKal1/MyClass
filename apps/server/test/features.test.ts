@@ -4,11 +4,13 @@ import { prepareDocumentForAi, readZipEntries } from "../src/doctext.js";
 import {
   isFirewallBlock,
   isLoggedOutPage,
+  isOwnSubmissionLink,
   parseAssignmentDetailHtml,
   parseAutoPostForm,
   parseCasLoginForm,
   parseCatalogHtml,
   parseCourseTools,
+  rewriteHtmlLinks,
   semesterFromText,
 } from "../src/eclass/parsers.js";
 
@@ -105,7 +107,7 @@ describe("course tools & assignments", () => {
     const detail = parseAssignmentDetailHtml(
       `<div id="main">
         <div class="card"><div class="card-body"><p>Υλοποιήστε μια λίστα.</p>
-          <a href="index.php?course=DTDS101&get=1&id=11">ekfonisi.pdf</a></div></div>
+          <a href="index.php?course=DTDS101&get=11&file_type=1">ekfonisi.pdf</a></div></div>
         <form id="submit_assignment_form" enctype="multipart/form-data" action="index.php?course=DTDS101" method="post">
           <input type="hidden" name="id" value="11">
           <label for="userfile">Μέγιστος αριθμός αρχείων: 3</label><div id="uppy"></div>
@@ -121,6 +123,43 @@ describe("course tools & assignments", () => {
     expect(detail.formAction).toBe("https://eclass.unipi.gr/modules/work/index.php?course=DTDS101");
     expect(detail.descriptionHtml).toContain("Υλοποιήστε");
     expect(detail.attachments[0]).toMatchObject({ name: "ekfonisi.pdf" });
+  });
+
+  it("keeps the student's own handed-in files apart, with links that point at eClass", () => {
+    const detail = parseAssignmentDetailHtml(
+      `<div id="main">
+        <div class="card"><div class="card-body"><p>Αναφορά ανάλυσης.</p>
+          <a href="/modules/work/index.php?course=TMC110&amp;get=40&amp;file_type=1">ergasia2_2026_2027.pdf</a>
+          <a href="/modules/forum/index.php?course=TMC110">Συζητήσεις</a></div></div>
+        <div class="card"><div class="card-body">
+          <table><tr><td>Ημερομηνία αποστολής</td><td>01-12-2026</td></tr>
+          <tr><td>Αρχείο</td><td><a href="/modules/work/index.php?course=TMC110&amp;get=5531">anafora.pdf</a></td></tr>
+          <tr><td>Σχόλια</td><td><a href="/modules/work/index.php?course=TMC110&amp;getcomment=5531">sxolia.pdf</a></td></tr></table>
+        </div></div></div>`,
+      "https://eclass.unipi.gr/modules/work/index.php?course=TMC110&id=40",
+    );
+    expect(detail.attachments.map((a) => a.name)).toEqual(["ergasia2_2026_2027.pdf", "sxolia.pdf"]);
+    expect(detail.submittedFiles).toEqual([{ name: "anafora.pdf", url: "https://eclass.unipi.gr/modules/work/index.php?course=TMC110&get=5531" }]);
+    // The description is the teacher's box only, and its links are whole addresses
+    expect(detail.descriptionHtml).toContain("Αναφορά ανάλυσης");
+    expect(detail.descriptionHtml).not.toContain("anafora.pdf");
+    expect(detail.descriptionHtml).toContain('href="https://eclass.unipi.gr/modules/forum/index.php?course=TMC110"');
+    expect(detail.existingSubmission).toContain("Ημερομηνία αποστολής");
+  });
+
+  it("tells a handed-in file from the teacher's file", () => {
+    expect(isOwnSubmissionLink("https://e.gr/modules/work/index.php?course=A&get=12")).toBe(true);
+    expect(isOwnSubmissionLink("/modules/units/view.php?course=A&res_type=assignment&get=12&id=3")).toBe(true);
+    expect(isOwnSubmissionLink("https://e.gr/modules/work/index.php?course=A&get=12&file_type=1")).toBe(false);
+    expect(isOwnSubmissionLink("https://e.gr/modules/work/index.php?course=A&getcomment=12")).toBe(false);
+    expect(isOwnSubmissionLink("https://e.gr/modules/document/index.php?course=A&get=12")).toBe(false);
+  });
+
+  it("changes only the links it is asked to", () => {
+    const out = rewriteHtmlLinks(`<p><a href="https://e.gr/f?a=1&amp;b=2">f</a> <a href="https://e.gr/g">g</a></p>`, (href) =>
+      href === "https://e.gr/f?a=1&b=2" ? "/api/x" : undefined,
+    );
+    expect(out).toBe(`<p><a href="/api/x">f</a> <a href="https://e.gr/g">g</a></p>`);
   });
 
   it("reports closed assignments as not submittable", () => {

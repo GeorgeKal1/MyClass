@@ -5,8 +5,10 @@ import {
   Check,
   FileText,
   History,
+  MessageSquare,
   MessageSquarePlus,
   NotebookPen,
+  PenLine,
   Paperclip,
   RefreshCw,
   Search,
@@ -21,6 +23,7 @@ import {
   type ChatFileInput,
   type ChatMemoryItem,
   type ChatMessage,
+  type ChatStyle,
   type ChatThreadSummary,
   type Course,
   type Lang,
@@ -34,6 +37,7 @@ import { courseColor, IconButton } from "./ui";
 import { CloseButton, Modal } from "./docviewer";
 import { FileBrowser, foldText, noteTitle } from "./notes";
 import { motionReduced } from "./gestures";
+import { ActionSheet, useLongPress } from "./press";
 
 /* ================================================================== */
 /* The assistant: saved chats, files attached to a chat, what it keeps */
@@ -127,6 +131,8 @@ export function AssistantView({
   const tr = (k: DictKey) => t(lang, k);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
   const [memory, setMemory] = useState<ChatMemoryItem[]>([]);
+  /** How the student writes, as the assistant learned it (shown with the memory). */
+  const [style, setStyle] = useState<ChatStyle | null>(null);
   const [listLoaded, setListLoaded] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -143,17 +149,26 @@ export function AssistantView({
   const inputRef = useRef<HTMLInputElement>(null);
   /** Which chat a request was for, so an answer for a chat left meanwhile is not shown in another. */
   const shown = useRef<string | null>(null);
+  /** Each question sent; only the newest one's stream ends the busy state. */
+  const sendRun = useRef(0);
   shown.current = threadId;
   const wide = !compact;
 
   const current = threads.find((x) => x.id === threadId) ?? null;
   const files = current?.files ?? [];
 
+  /** Old chats are being named on the server: the list is asked for once more. */
+  const lookAgain = useRef(false);
   const loadList = async () => {
     try {
       const res = await api.chatThreads();
       setThreads(res.threads);
       setMemory(res.memory);
+      setStyle(res.style);
+      if (res.naming && !lookAgain.current) {
+        lookAgain.current = true;
+        window.setTimeout(() => void loadList(), 6000);
+      }
       return res.threads;
     } catch {
       return null;
@@ -215,6 +230,7 @@ export function AssistantView({
     setStreamingText("");
     setSteps([]);
     setAiMood("thinking");
+    const run = ++sendRun.current;
     let answered = false;
     let chatId = threadId;
 
@@ -271,6 +287,9 @@ export function AssistantView({
             setStreamingText("");
             setSteps([]);
             setMessages((prev) => [...prev, ev.message]);
+            // The answer is in: the next question can go while the chat is being named
+            setBusy(false);
+            setAiMood("happy");
           }
         },
         threadId,
@@ -283,9 +302,12 @@ export function AssistantView({
         ]);
       }
     } finally {
-      setBusy(false);
-      setSteps([]);
-      setAiMood(answered ? "happy" : "idle");
+      // A newer question may be on its way already
+      if (run === sendRun.current) {
+        setBusy(false);
+        setSteps([]);
+        if (!answered) setAiMood("idle");
+      }
       void loadList();
     }
   };
@@ -324,6 +346,18 @@ export function AssistantView({
     if (await setFiles([...files.map(toInput), f])) inputRef.current?.focus();
   };
   const detach = (id: string) => void setFiles(files.filter((f) => f.id !== id).map(toInput));
+
+  const renameChat = async (id: string, title: string) => {
+    const name = title.trim();
+    if (!name) return;
+    setThreads((prev) => prev.map((x) => (x.id === id ? { ...x, title: name } : x)));
+    try {
+      const res = await api.patchChatThread(id, { title: name });
+      setThreads((prev) => prev.map((x) => (x.id === id ? res.thread : x)));
+    } catch {
+      void loadList();
+    }
+  };
 
   const deleteChat = async (id: string) => {
     setThreads((prev) => prev.filter((x) => x.id !== id));
@@ -393,7 +427,8 @@ export function AssistantView({
       onOpen={(id) => void openThread(id)}
       onNew={() => void openThread(null)}
       onDelete={(id) => void deleteChat(id)}
-      memoryCount={memory.length}
+      onRename={(id, title) => void renameChat(id, title)}
+      memoryCount={memory.length + (style ? 1 : 0)}
       onMemory={() => setSheet("memory")}
     />
   );
@@ -682,7 +717,17 @@ export function AssistantView({
         <MemorySheet
           lang={lang}
           memory={memory}
+          style={style}
+          onForgetStyle={async () => {
+            setStyle(null);
+            try {
+              await api.forgetChatStyle();
+            } catch {
+              void loadList();
+            }
+          }}
           onForget={async (id) => {
+            if (!id) setStyle(null);
             setMemory((prev) => (id ? prev.filter((m) => m.id !== id) : []));
             try {
               setMemory((await api.forgetMemory(id)).memory);
@@ -720,6 +765,7 @@ function ChatList({
   onOpen,
   onNew,
   onDelete,
+  onRename,
   memoryCount,
   onMemory,
 }: {
@@ -730,23 +776,48 @@ function ChatList({
   onOpen: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
+  onRename: (id: string, title: string) => void;
   memoryCount: number;
   onMemory: () => void;
 }) {
   const el = lang === "el";
   const [query, setQuery] = useState("");
+  /** Chats whose messages hold the words searched for (asked of the server, which has every message). */
+  const [inside, setInside] = useState<Set<string>>(new Set());
   /** A delete waits for a second tap on the same row. */
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  /** The chat whose long-press menu is open (phones). */
+  const [sheetFor, setSheetFor] = useState<ChatThreadSummary | null>(null);
   useEffect(() => {
     if (!confirming) return;
     const tm = window.setTimeout(() => setConfirming(null), 3000);
     return () => window.clearTimeout(tm);
   }, [confirming]);
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setInside(new Set());
+      return;
+    }
+    let live = true;
+    const tm = window.setTimeout(() => {
+      api
+        .searchChats(q)
+        .then((r) => live && setInside(new Set(r.ids)))
+        .catch(() => undefined);
+    }, 250);
+    return () => {
+      live = false;
+      window.clearTimeout(tm);
+    };
+  }, [query]);
   const visible = useMemo(() => {
     const q = foldText(query.trim());
     const used = threads.filter((x) => x.count > 0 || x.id === currentId);
-    return q ? used.filter((x) => foldText(`${x.title} ${x.preview ?? ""}`).includes(q)) : used;
-  }, [threads, query, currentId]);
+    return q ? used.filter((x) => inside.has(x.id) || foldText(`${x.title} ${x.preview ?? ""}`).includes(q)) : used;
+  }, [threads, query, currentId, inside]);
+  const used = threads.filter((x) => x.count > 0).length;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -758,7 +829,7 @@ function ChatList({
         <MessageSquarePlus className="w-4 h-4" />
         {el ? "Νέα συζήτηση" : "New chat"}
       </button>
-      {threads.length > 6 && (
+      {used > 1 && (
         <label className="relative mt-2 shrink-0">
           <span className="sr-only">{el ? "Αναζήτηση συζητήσεων" : "Search chats"}</span>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--muted)] pointer-events-none" aria-hidden />
@@ -766,7 +837,13 @@ function ChatList({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={el ? "Αναζήτηση" : "Search"}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.preventDefault();
+                setQuery("");
+              }
+            }}
+            placeholder={el ? "Αναζήτηση σε συζητήσεις" : "Search chats"}
             className="w-full h-9 pl-9 pr-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-sm outline-none focus:border-[var(--accent)]"
           />
         </label>
@@ -780,47 +857,24 @@ function ChatList({
           </p>
         ) : (
           <ul className="space-y-0.5">
-            {visible.map((x) => {
-              const on = x.id === currentId;
-              return (
-                <li key={x.id} className="group relative">
-                  <button
-                    type="button"
-                    onClick={() => onOpen(x.id)}
-                    aria-current={on ? "true" : undefined}
-                    className={`w-full text-left pl-3 pr-10 py-2 rounded-xl cursor-pointer transition-colors ${
-                      on ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--surface-2)]"
-                    }`}
-                  >
-                    <span className={`block truncate text-sm ${on ? "font-medium text-[var(--accent-text)]" : ""}`}>
-                      {x.title || (el ? "Νέα συζήτηση" : "New chat")}
-                    </span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--muted)]">
-                      <time dateTime={x.updatedAt}>{when(x.updatedAt, lang)}</time>
-                      {x.files.length > 0 && (
-                        <span className="inline-flex items-center gap-0.5">
-                          · <Paperclip className="w-3 h-3" aria-hidden />
-                          {x.files.length}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => (confirming === x.id ? (setConfirming(null), onDelete(x.id)) : setConfirming(x.id))}
-                    aria-label={confirming === x.id ? (el ? "Πάτα ξανά για διαγραφή" : "Tap again to delete") : el ? "Διαγραφή συζήτησης" : "Delete the chat"}
-                    title={confirming === x.id ? (el ? "Πάτα ξανά για διαγραφή" : "Tap again to delete") : el ? "Διαγραφή" : "Delete"}
-                    className={`absolute right-1 top-1/2 -translate-y-1/2 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      confirming === x.id
-                        ? "px-2 text-xs font-medium bg-[var(--danger-soft)] text-[var(--danger)]"
-                        : "w-8 text-[var(--muted)] hover:text-[var(--danger)] hover:bg-[var(--surface)] opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100"
-                    }`}
-                  >
-                    {confirming === x.id ? (el ? "Διαγραφή" : "Delete") : <Trash2 className="w-4 h-4" />}
-                  </button>
-                </li>
-              );
-            })}
+            {visible.map((x) => (
+              <ChatRow
+                key={x.id}
+                lang={lang}
+                chat={x}
+                on={x.id === currentId}
+                confirming={confirming === x.id}
+                renaming={renaming === x.id}
+                onOpen={() => onOpen(x.id)}
+                onAskDelete={() => (confirming === x.id ? (setConfirming(null), onDelete(x.id)) : setConfirming(x.id))}
+                onStartRename={() => setRenaming(x.id)}
+                onRename={(title) => {
+                  setRenaming(null);
+                  if (title.trim() && title.trim() !== x.title) onRename(x.id, title);
+                }}
+                onLongPress={() => setSheetFor(x)}
+              />
+            ))}
           </ul>
         )}
       </div>
@@ -833,7 +887,142 @@ function ChatList({
         <span className="flex-1 text-left">{el ? "Τι θυμάται" : "What it remembers"}</span>
         <span className="num text-xs">{memoryCount}</span>
       </button>
+      {sheetFor && (
+        <ActionSheet
+          lang={lang}
+          title={sheetFor.title || (el ? "Νέα συζήτηση" : "New chat")}
+          subtitle={when(sheetFor.updatedAt, lang)}
+          onClose={() => setSheetFor(null)}
+          actions={[
+            { label: el ? "Άνοιγμα" : "Open", icon: <MessageSquare className="w-5 h-5" />, onSelect: () => onOpen(sheetFor.id) },
+            { label: el ? "Μετονομασία" : "Rename", icon: <PenLine className="w-5 h-5" />, onSelect: () => setRenaming(sheetFor.id) },
+            { label: el ? "Διαγραφή" : "Delete", icon: <Trash2 className="w-5 h-5" />, onSelect: () => onDelete(sheetFor.id), danger: true },
+          ]}
+        />
+      )}
     </div>
+  );
+}
+
+/** One chat in the list: tap opens it, press and hold (phones) opens its menu, hover (desktop) shows rename and delete. */
+function ChatRow({
+  lang,
+  chat: x,
+  on,
+  confirming,
+  renaming,
+  onOpen,
+  onAskDelete,
+  onStartRename,
+  onRename,
+  onLongPress,
+}: {
+  lang: Lang;
+  chat: ChatThreadSummary;
+  on: boolean;
+  confirming: boolean;
+  renaming: boolean;
+  onOpen: () => void;
+  onAskDelete: () => void;
+  onStartRename: () => void;
+  onRename: (title: string) => void;
+  onLongPress: () => void;
+}) {
+  const el = lang === "el";
+  const press = useLongPress(onLongPress);
+  const [draft, setDraft] = useState(x.title);
+  const done = useRef(false);
+  useEffect(() => {
+    if (!renaming) return;
+    setDraft(x.title);
+    done.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renaming]);
+  const finish = (title: string) => {
+    if (done.current) return;
+    done.current = true;
+    onRename(title);
+  };
+
+  if (renaming) {
+    return (
+      <li className="px-1 py-1">
+        <input
+          autoFocus
+          value={draft}
+          maxLength={120}
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              finish(draft);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              finish(x.title);
+            }
+          }}
+          onBlur={() => finish(draft)}
+          aria-label={el ? "Όνομα συζήτησης" : "Chat name"}
+          className="w-full h-10 px-3 rounded-xl border border-[var(--accent)] bg-[var(--surface)] text-sm outline-none"
+        />
+      </li>
+    );
+  }
+
+  return (
+    <li className="group relative">
+      <button
+        type="button"
+        onClick={onOpen}
+        {...press}
+        aria-current={on ? "true" : undefined}
+        className={`long-press w-full text-left pl-3 pr-10 lg:group-hover:pr-[4.5rem] py-2 rounded-xl cursor-pointer transition-colors ${
+          on ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--surface-2)]"
+        }`}
+      >
+        <span className={`block truncate text-sm ${on ? "font-medium text-[var(--accent-text)]" : ""}`}>
+          {x.title || (el ? "Νέα συζήτηση" : "New chat")}
+        </span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--muted)] min-w-0">
+          <time className="shrink-0" dateTime={x.updatedAt}>
+            {when(x.updatedAt, lang)}
+          </time>
+          {x.files.length > 0 && (
+            <span className="shrink-0 inline-flex items-center gap-0.5">
+              · <Paperclip className="w-3 h-3" aria-hidden />
+              {x.files.length}
+            </span>
+          )}
+        </span>
+      </button>
+      <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+        {!confirming && (
+          <button
+            type="button"
+            onClick={onStartRename}
+            aria-label={el ? "Μετονομασία συζήτησης" : "Rename the chat"}
+            title={el ? "Μετονομασία" : "Rename"}
+            className="hidden lg:inline-flex w-8 h-8 rounded-lg items-center justify-center cursor-pointer text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            <PenLine className="w-4 h-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onAskDelete}
+          aria-label={confirming ? (el ? "Πάτα ξανά για διαγραφή" : "Tap again to delete") : el ? "Διαγραφή συζήτησης" : "Delete the chat"}
+          title={confirming ? (el ? "Πάτα ξανά για διαγραφή" : "Tap again to delete") : el ? "Διαγραφή" : "Delete"}
+          className={`h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+            confirming
+              ? "px-2 text-xs font-medium bg-[var(--danger-soft)] text-[var(--danger)]"
+              : "w-8 text-[var(--muted)] hover:text-[var(--danger)] hover:bg-[var(--surface)] opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100"
+          }`}
+        >
+          {confirming ? (el ? "Διαγραφή" : "Delete") : <Trash2 className="w-4 h-4" />}
+        </button>
+      </span>
+    </li>
   );
 }
 
@@ -844,12 +1033,16 @@ function ChatList({
 function MemorySheet({
   lang,
   memory,
+  style,
   onForget,
+  onForgetStyle,
   onClose,
 }: {
   lang: Lang;
   memory: ChatMemoryItem[];
+  style: ChatStyle | null;
   onForget: (id: string | null) => void;
+  onForgetStyle: () => void;
   onClose: () => void;
 }) {
   const el = lang === "el";
@@ -869,8 +1062,45 @@ function MemorySheet({
           : "What you tell it about yourself (goals, how you like answers) is kept for later chats. It also looks through earlier chats when you mention them."}
       </p>
       <div className="flex-1 min-h-0 overflow-y-auto scroll-inside border-t border-[var(--border)]">
+        <section aria-labelledby="chat-style-title" className="px-4 sm:px-5 py-3 border-b border-[var(--border)]">
+          <div className="flex items-start gap-2">
+            <div className="flex-1 min-w-0">
+              <h3 id="chat-style-title" className="text-sm font-medium">
+                {el ? "Πώς γράφεις" : "How you write"}
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">
+                {style
+                  ? el
+                    ? "Το έμαθε από τα μηνύματά σου και σου απαντά με τον ίδιο τρόπο."
+                    : "Learned from your messages; it answers you the same way."
+                  : el
+                    ? "Μετά από λίγα μηνύματα μαθαίνει πώς γράφεις (γλώσσα, ύφος, μήκος) και σου απαντά ανάλογα."
+                    : "After a few messages it learns how you write (language, tone, length) and answers to match."}
+              </p>
+            </div>
+            {style && (
+              <IconButton label={el ? "Ξέχασέ το" : "Forget it"} tone="danger" onClick={onForgetStyle} tooltipSide="left">
+                <Trash2 className="w-4 h-4" />
+              </IconButton>
+            )}
+          </div>
+          {style && (
+            <ul className="mt-2 space-y-1 text-sm">
+              {style.text
+                .split(/\r?\n/)
+                .map((l) => l.replace(/^-\s*/, "").trim())
+                .filter(Boolean)
+                .map((l) => (
+                  <li key={l} className="flex gap-2">
+                    <span aria-hidden className="mt-2 w-1 h-1 rounded-full shrink-0 bg-[var(--muted)]" />
+                    <span className="min-w-0 break-words">{l}</span>
+                  </li>
+                ))}
+            </ul>
+          )}
+        </section>
         {memory.length === 0 ? (
-          <p className="px-4 sm:px-5 py-6 text-sm text-[var(--muted)]">{el ? "Δεν κρατάει τίποτα ακόμα." : "Nothing kept yet."}</p>
+          <p className="px-4 sm:px-5 py-6 text-sm text-[var(--muted)]">{style ? (el ? "Δεν κρατάει άλλα στοιχεία για σένα ακόμα." : "No other facts kept yet.") : el ? "Δεν κρατάει τίποτα ακόμα." : "Nothing kept yet."}</p>
         ) : (
           <ul>
             {memory.map((m) => (

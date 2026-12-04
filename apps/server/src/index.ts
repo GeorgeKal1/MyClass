@@ -48,6 +48,8 @@ import {
   summarizeCourseDocument,
   triageAnnouncements,
   checkServerGeminiKey,
+  learnStyle,
+  nameOldChatsSoon,
 } from "./ai.js";
 import {
   buildDeadlinesIcs,
@@ -65,11 +67,14 @@ import {
   deleteThread,
   findThread,
   forget,
+  forgetStyle,
   fullThread,
   memoryOf,
   patchThread,
   resolveFiles,
   saveUpload,
+  searchThreadIds,
+  styleOf,
   summaryOf,
   threadList,
 } from "./chat.js";
@@ -741,8 +746,14 @@ app.get("/api/courses/:code/proxy", async (c) => {
       throw new HttpError(400, err.message);
     },
   );
-  c.header("Content-Type", file.contentType);
-  c.header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+  // `inline=1`: the app's own viewer (a PDF, picture or video), the same rules as course files
+  const inlineType = c.req.query("inline") === "1" ? previewableMime(file.filename, file.contentType) : null;
+  c.header("Content-Type", inlineType ?? file.contentType);
+  c.header("Content-Disposition", `${inlineType ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+  if (inlineType) {
+    c.header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'");
+    c.header("Cache-Control", "private, max-age=600");
+  }
   return c.body(new Uint8Array(file.body));
 });
 
@@ -1171,7 +1182,25 @@ app.get("/api/notifications/stream", (c) => {
 /** Chats, newest first, and what the assistant keeps about the student. */
 app.get("/api/chat/threads", (c) => {
   const u = requireUser(c);
-  return c.json({ threads: threadList(u), memory: memoryOf(u) });
+  // Chats from before they were named get a title in the background; `naming` asks the app to look again
+  const naming = nameOldChatsSoon(u);
+  // Students with earlier chats get their way of writing learned without waiting for a new message
+  void learnStyle(u);
+  return c.json({ threads: threadList(u), memory: memoryOf(u), style: styleOf(u) ?? null, naming });
+});
+
+/** The chats with a message containing the words (the list's search looks inside chats too). */
+app.get("/api/chat/search", (c) => {
+  const u = requireUser(c);
+  const q = (c.req.query("q") ?? "").slice(0, 200);
+  return c.json({ ids: searchThreadIds(u, q) });
+});
+
+/** Forgets how the student writes (the assistant learns it again from new messages). */
+app.delete("/api/chat/style", (c) => {
+  const u = requireUser(c);
+  forgetStyle(u);
+  return c.json({ ok: true });
 });
 
 const chatInput = <T>(fn: () => T): T => {
@@ -1241,6 +1270,7 @@ app.delete("/api/chat/memory/:id", (c) => {
 app.delete("/api/chat/memory", (c) => {
   const u = requireUser(c);
   forget(u, null);
+  forgetStyle(u);
   return c.json({ memory: [] });
 });
 

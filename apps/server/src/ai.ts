@@ -27,7 +27,18 @@ import { prepareDocumentForAi } from "./doctext.js";
 import { env } from "./env.js";
 import { rankGeminiModels } from "./gemini-models.js";
 import { AiQuotaError, consumeAiQuota, refundAiQuota } from "./quota.js";
-import { createThread, findThread, forget, memoryOf, remember, searchChats, threadsOf, trimThread, summaryOf } from "./chat.js";
+import {
+  createThread,
+  findThread,
+  forget,
+  memoryOf,
+  remember,
+  searchChats,
+  studentMessages,
+  summaryOf,
+  threadsOf,
+  trimThread,
+} from "./chat.js";
 import { addNote, changeNote, NoteLimitError, noteName, noteWords } from "./notes.js";
 import { chatTitleFrom, users, type ChatThreadRecord, type UserRecord } from "./store.js";
 
@@ -1847,6 +1858,7 @@ async function buildSystemInstruction(user: UserRecord, thread: ChatThreadRecord
     "",
     "STYLE",
     "- Reply in the student's language (Greek or English) and match their tone. Be concise: answer first, details after. No filler, no repeating the question.",
+    ...styleLines(user),
     "- Plain text, short paragraphs, '• ' bullets. Use **bold** only for key names, dates and numbers. No headings, tables, emojis, LaTeX or code blocks (unless the student asks for code).",
     "- Dates like 'Παρ 21 Νοε, 23:59' in Greek or 'Fri 21 Nov, 23:59' in English. Times are Europe/Athens.",
   ].join("\n");
@@ -2116,7 +2128,30 @@ async function runAssistantTurnNow(
   });
 
   emit({ type: "done", message: assistantMsg });
+
+  // After the answer: the chat gets a name that says what it is about (the list shows it at once),
+  // and every few messages the assistant looks again at how the student writes
+  if (wantsChatTitle(chat)) {
+    try {
+      const named = await Promise.race([nameChats(user, [chat]), new Promise<number>((r) => setTimeout(() => r(0), 6000))]);
+      if (named) emit({ type: "thread", thread: summaryOf(chat) });
+    } catch (err) {
+      console.warn("[chat titles]", (err as Error).message);
+    }
+  }
+  void learnStyle(user);
   return assistantMsg;
+}
+
+/** The student's way of writing, as learned from their messages, for the STYLE part of the prompt. */
+function styleLines(user: UserRecord): string[] {
+  const s = user.chat.style?.text;
+  if (!s) return [];
+  return [
+    "- How this student writes (learned from their own messages). Talk the way they do: same register and warmth, similar length, their words and abbreviations where natural. Don't mention that you learned it.",
+    ...s.split(/\r?\n/).map((l) => `  ${l}`),
+    "- Their style never overrides accuracy or the rules above. If they write Greeklish or without accents, answer in Greek with accents unless they asked for Greeklish.",
+  ];
 }
 
 function cleanReadableAssistantText(raw: string): string {
@@ -2136,4 +2171,164 @@ function cleanReadableAssistantText(raw: string): string {
     // Strip backticks around course codes/filenames
     .replace(/`([^`\n]+)`/g, "$1")
     .trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* Naming chats, and learning how the student writes                   */
+/* ------------------------------------------------------------------ */
+
+/** A title as the assistant wrote it: one line, no quotes or end punctuation. */
+export function cleanChatTitle(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const line = raw
+    .replace(/\s+/g, " ")
+    .replace(/^["'«“„\s]+|["'»”\s]+$/g, "")
+    .replace(/[.!;:·,\s]+$/u, "")
+    .trim();
+  return line.length > 60 ? chatTitleFrom(line) : line;
+}
+
+/** Whether a chat should get (another) name from the assistant now. */
+export function wantsChatTitle(t: ChatThreadRecord): boolean {
+  if (t.titleBy === "student") return false;
+  const asked = t.messages.filter((m) => m.role === "user");
+  if (!asked.length || !t.messages.some((m) => m.role === "assistant")) return false;
+  if (t.titleBy !== "ai") return true;
+  // A chat that began with a greeting or a word is named again once it says what it is about
+  return t.titledAt === 2 && t.messages.length >= 4 && asked[0].text.trim().length < 30;
+}
+
+/**
+ * Short titles for chats, from their first messages (one Gemini call for all of them).
+ * Returns how many were named.
+ */
+export async function nameChats(user: UserRecord, threads: ChatThreadRecord[]): Promise<number> {
+  const batch = threads.filter(wantsChatTitle).slice(0, 12);
+  if (!batch.length || geminiAuthCandidates(user).length === 0) return 0;
+  const items = batch.map((t, i) => ({
+    i,
+    messages: t.messages
+      .filter((m) => m.text.trim())
+      .slice(0, 4)
+      .map((m) => `${m.role === "user" ? "Student" : "Assistant"}: ${m.text.replace(/\s+/g, " ").slice(0, 400)}`),
+  }));
+  const { response } = await geminiGenerate(user, {
+    systemInstruction: {
+      parts: [
+        {
+          text:
+            "You name a university student's chats with their study assistant so they can find them later in a list. " +
+            "For each chat write a title of 2 to 6 words that says what it is about: the course, task, file or question " +
+            "(e.g. \"Προθεσμίες εβδομάδας\", \"Normalization στις Βάσεις Δεδομένων\", \"Exam plan for Algorithms\"). " +
+            "Write it in the language the student wrote in (Greek or English), Greek with proper accents even if the student left them out. Never a generic title such as \"Ερώτηση\", \"Question\" or \"Chat\". " +
+            "No quotes, emojis or final punctuation. " +
+            'Answer with JSON only: {"titles":[{"i":0,"title":"..."}]}.',
+        },
+      ],
+    },
+    contents: [{ role: "user", parts: [{ text: JSON.stringify(items) }] }],
+    generationConfig: { temperature: 0.2, maxOutputTokens: 1024, responseMimeType: "application/json" },
+  });
+  const parsed = parseJsonLoose(textOf(response)) as { titles?: Array<{ i?: number; title?: unknown }> };
+  let named = 0;
+  users.update(user.id, () => {
+    for (const r of parsed.titles ?? []) {
+      const t = typeof r.i === "number" ? batch[r.i] : undefined;
+      const title = cleanChatTitle(r.title);
+      // The student may have renamed it meanwhile
+      if (!t || !title || t.titleBy === "student") continue;
+      t.title = title;
+      t.titleBy = "ai";
+      t.titledAt = t.messages.length;
+      named++;
+    }
+  });
+  return named;
+}
+
+const namingOld = new Map<string, number>();
+
+/**
+ * Chats from before the assistant named them get a title, a few at a time in the background.
+ * True while that is running (the app asks for the list again shortly).
+ */
+export function nameOldChatsSoon(user: UserRecord): boolean {
+  const waiting = threadsOf(user).filter((t) => !t.titleBy && wantsChatTitle(t));
+  if (!waiting.length || geminiAuthCandidates(user).length === 0) return false;
+  const last = namingOld.get(user.id) ?? 0;
+  if (Date.now() - last < 10 * 60_000) return false;
+  namingOld.set(user.id, Date.now());
+  void nameChats(user, waiting).catch((err) => console.warn("[chat titles]", (err as Error).message));
+  return true;
+}
+
+/** Messages the style is learned from, and how many new ones make it look again. */
+const STYLE_FIRST_AT = 4;
+const STYLE_AGAIN_AFTER = 8;
+const learningStyle = new Set<string>();
+
+/** Whether there are enough new messages from the student to (re)learn how they write. */
+export function wantsStyleUpdate(user: UserRecord, total: number): boolean {
+  const s = user.chat.style;
+  return s ? total - s.basis >= STYLE_AGAIN_AFTER : total >= STYLE_FIRST_AT;
+}
+
+/** A learned style as stored: a few "- " lines, nothing else, within bounds. */
+export function cleanStyleText(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*[-•*]\s*/, "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 7)
+    .map((l) => `- ${l.slice(0, 160)}`)
+    .join("\n");
+}
+
+/**
+ * Learns how the student writes from their own messages (language and script, register, length,
+ * words they use, what they want from answers), so the assistant can answer the same way. It
+ * describes patterns only; the student sees it with the memory and can clear it.
+ */
+export async function learnStyle(user: UserRecord): Promise<void> {
+  const mine = studentMessages(user);
+  if (!wantsStyleUpdate(user, mine.length) || learningStyle.has(user.id) || geminiAuthCandidates(user).length === 0) return;
+  learningStyle.add(user.id);
+  try {
+    // After "forget" (an empty style) only what was written since counts
+    const cleared = user.chat.style && !user.chat.style.text ? user.chat.style.at : null;
+    const fresh = cleared ? mine.filter((m) => m.at > cleared) : mine;
+    if (fresh.length < STYLE_FIRST_AT) return;
+    const sample = fresh.slice(-40).map((m) => m.text.replace(/\s+/g, " ").slice(0, 300));
+    const before = user.chat.style?.text;
+    const { response } = await geminiGenerate(user, {
+      systemInstruction: {
+        parts: [
+          {
+            text:
+              "You study how a university student writes to their study assistant, so the assistant can talk the way they do. " +
+              `From their messages (oldest first) describe in 3 to 6 short lines, in ${user.settings.language === "el" ? "Greek" : "English"} (the student reads them), each starting with '- ': ` +
+              "the language and script they use (Greek, English, Greeklish, mixing, accents or none); how formal they are; " +
+              "how long their messages are; their tone; words, slang and abbreviations they use often; " +
+              "and what they seem to want back (short or detailed answers, steps, examples). " +
+              "Describe patterns only: never copy personal facts, names, grades or anything private. " +
+              "Never assume the student's gender: in Greek use wording without it (e.g. 'Ύφος ανεπίσημο, φιλικό', 'Γράφει πολύ σύντομα μηνύματα'). " +
+              (before ? `Update this earlier description where the messages show something new:\n${before}\n` : "") +
+              'Answer with JSON only: {"style":"- ...\\n- ..."}.',
+          },
+        ],
+      },
+      contents: [{ role: "user", parts: [{ text: JSON.stringify(sample) }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 1024, responseMimeType: "application/json" },
+    });
+    const text = cleanStyleText((parseJsonLoose(textOf(response)) as { style?: unknown }).style);
+    if (!text) return;
+    users.update(user.id, (rec) => {
+      rec.chat.style = { text, at: new Date().toISOString(), basis: mine.length };
+    });
+  } catch (err) {
+    console.warn("[chat style]", (err as Error).message);
+  } finally {
+    learningStyle.delete(user.id);
+  }
 }

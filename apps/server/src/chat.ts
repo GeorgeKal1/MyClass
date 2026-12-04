@@ -3,6 +3,7 @@ import {
   type ChatFile,
   type ChatFileInput,
   type ChatMemoryItem,
+  type ChatStyle,
   type ChatThread,
   type ChatThreadSummary,
 } from "@myclass/shared";
@@ -118,7 +119,11 @@ export function patchThread(user: UserRecord, id: string, patch: { title?: strin
   users.update(user.id, (rec) => {
     found = rec.chat.threads?.find((t) => t.id === id);
     if (!found) return;
-    if (patch.title) found.title = patch.title;
+    if (patch.title) {
+      // A name the student gave stays: the assistant no longer renames the chat
+      found.title = patch.title;
+      found.titleBy = "student";
+    }
     if (patch.files) found.files = patch.files;
     tidyUploads(rec);
   });
@@ -197,7 +202,43 @@ export function forget(user: UserRecord, id: string | null): boolean {
   return memoryOf(user).length < before;
 }
 
+/* ---- How the student writes ---- */
+
+export function styleOf(user: UserRecord): ChatStyle | undefined {
+  const s = user.chat.style;
+  return s?.text ? { text: s.text, at: s.at } : undefined;
+}
+
+/** Forgets how the student writes: it is learned again, only from messages written after this. */
+export function forgetStyle(user: UserRecord) {
+  const basis = studentMessages(user).length;
+  users.update(user.id, (rec) => {
+    rec.chat.style = { text: "", at: new Date().toISOString(), basis };
+  });
+}
+
+/** The student's own messages, newest last (what their way of writing is learned from). */
+export function studentMessages(user: UserRecord): Array<{ text: string; at: string }> {
+  return threadsOf(user)
+    .flatMap((t) => t.messages.filter((m) => m.role === "user" && m.text.trim()).map((m) => ({ text: m.text, at: m.createdAt })))
+    .sort((a, b) => a.at.localeCompare(b.at));
+}
+
 /* ---- Searching earlier chats ---- */
+
+/** Chats with a message containing every word of `query` (the chat list's search). */
+export function searchThreadIds(user: UserRecord, query: string): string[] {
+  const words = fold(query)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 2);
+  if (!words.length) return [];
+  return threadsOf(user)
+    .filter((t) => {
+      const all = fold([t.title, ...t.messages.map((m) => m.text)].join(" "));
+      return words.every((w) => all.includes(w));
+    })
+    .map((t) => t.id);
+}
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("el").replace(/ς/g, "σ");
 

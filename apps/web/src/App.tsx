@@ -83,6 +83,7 @@ import { AiBot, BumpBadge, FloatingIcons, NavIcon, type NavAnim } from "./motion
 import { StatsView } from "./stats";
 import { StudyButton } from "./study";
 import { aiReadable, DocumentViewer, type DocTab } from "./docviewer";
+import { useLongPress } from "./press";
 import { linkLabel, noteTitle, NotesView, useNotes } from "./notes";
 import { ComposeMessage, ReplyBox } from "./compose";
 import { AssistantView } from "./assistant";
@@ -756,12 +757,27 @@ function Workspace({
     const sameNotes = tab === "notes" && window.location.pathname === "/notes" && !pushNote;
     notePushedEntry.current = tab === "notes" && noteId !== null && pushNote;
     if (sameCourse || sameNotes) {
-      window.history.replaceState(null, "", path);
+      // Keeps the entry's course step (see pushCourseStep)
+      window.history.replaceState(window.history.state, "", path);
     } else {
       window.history.pushState(null, "", path);
       inAppHistoryRef.current += 1;
     }
   }, [tab, selectedCourseCode, courseSubTab, noteId]);
+
+  /**
+   * A step inside a course (a folder opened, another tab) is an entry of its own, so Back (the app's
+   * button, the browser's, a phone's back gesture) undoes just that step. `depth` is the step's number.
+   */
+  const pushCourseStep = useCallback((depth: number) => {
+    window.history.pushState({ courseStep: depth }, "", window.location.pathname + window.location.search);
+    inAppHistoryRef.current += 1;
+  }, []);
+  /** Several course steps back at once (a folder higher up the path). */
+  const backCourseSteps = useCallback((n: number) => {
+    inAppHistoryRef.current = Math.max(0, inAppHistoryRef.current - (n - 1));
+    window.history.go(-n);
+  }, []);
 
   /** Back inside the app; if the page was opened directly (no in-app history), go to the list. */
   const goBack = useCallback(() => {
@@ -1329,6 +1345,8 @@ function Workspace({
                   })
                 }
                 onBack={goBack}
+                onStep={pushCourseStep}
+                onStepsBack={backCourseSteps}
                 onEnrolledOrUnenrolled={async () => {
                   await refreshAllData();
                 }}
@@ -3306,55 +3324,6 @@ function CoursesView({
 
 const PINNED_FOLDED_KEY = "myclass.pinnedFolded";
 
-/**
- * Touch press-and-hold. Fires once after `ms` if the finger stays put (a scroll or swipe cancels
- * it), and swallows the click that follows so the row doesn't also open. Mouse is left alone.
- */
-function useLongPress(onLongPress: () => void, ms = 450) {
-  const timer = useRef<number | null>(null);
-  const origin = useRef<{ x: number; y: number } | null>(null);
-  const fired = useRef(false);
-  const touch = useRef(false);
-  const clear = () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = null;
-    origin.current = null;
-  };
-  useEffect(() => clear, []);
-  return {
-    onPointerDown: (e: React.PointerEvent) => {
-      touch.current = e.pointerType !== "mouse";
-      fired.current = false;
-      if (!touch.current) return;
-      origin.current = { x: e.clientX, y: e.clientY };
-      timer.current = window.setTimeout(() => {
-        fired.current = true;
-        timer.current = null;
-        navigator.vibrate?.(10);
-        onLongPress();
-      }, ms);
-    },
-    onPointerMove: (e: React.PointerEvent) => {
-      const o = origin.current;
-      if (o && Math.hypot(e.clientX - o.x, e.clientY - o.y) > 10) clear();
-    },
-    onPointerUp: clear,
-    onPointerCancel: clear,
-    onPointerLeave: clear,
-    // Android opens its own menu on a long touch; the course menu replaces it
-    onContextMenu: (e: React.MouseEvent) => {
-      if (touch.current) e.preventDefault();
-    },
-    onClickCapture: (e: React.MouseEvent) => {
-      if (fired.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        fired.current = false;
-      }
-    },
-  };
-}
-
 function CourseRow({
   lang,
   course: c,
@@ -3677,6 +3646,8 @@ function CourseDetailView({
   focusAssignmentId,
   onOpenInbox,
   onBack,
+  onStep,
+  onStepsBack,
   onEnrolledOrUnenrolled,
   showToast,
   starred,
@@ -3701,6 +3672,10 @@ function CourseDetailView({
   focusAssignmentId?: string | null;
   onOpenInbox: () => void;
   onBack: () => void;
+  /** A step inside the course (folder, tab) became a history entry; `depth` is how many steps in. */
+  onStep: (depth: number) => void;
+  /** Go back `n` steps inside the course. */
+  onStepsBack: (n: number) => void;
   onEnrolledOrUnenrolled: () => Promise<void>;
   showToast: (m: string) => void;
 }) {
@@ -3719,6 +3694,53 @@ function CourseDetailView({
       return name ? [...trail, { path, name }] : trail.slice(0, -1);
     });
   };
+  /**
+   * The views before each step taken inside this course (folder and tab), oldest first. Back pops
+   * them one at a time; the tab comes back from the address, the folder from here.
+   */
+  const steps = useRef<Array<{ dir: string; trail: Array<{ path: string; name: string }>; sub: CourseSubTab }>>([]);
+  const step = () => {
+    steps.current.push({ dir, trail: dirTrail, sub: subTab });
+    onStep(steps.current.length);
+  };
+  /** Opens a folder inside the open one: one step. */
+  const openDir = (path: string, name: string) => {
+    step();
+    setDir(path, name);
+  };
+  /** A folder higher up (path bar, Up): back through the steps that led down from it, if it was one. */
+  const upTo = (path: string) => {
+    const list = steps.current;
+    for (let j = list.length - 1; j >= 0; j--) {
+      if (list[j].sub !== subTab) break;
+      if (list[j].dir === path) {
+        onStepsBack(list.length - j);
+        return;
+      }
+    }
+    step();
+    setDir(path);
+  };
+  const goSub = (t: CourseSubTab) => {
+    if (t === subTab) return;
+    step();
+    onChangeSubTab(t);
+  };
+  useEffect(() => {
+    steps.current = [];
+    const onPop = () => {
+      if (routeFromLocation().course !== course.code) return;
+      const depth = (window.history.state as { courseStep?: number } | null)?.courseStep ?? 0;
+      let view: (typeof steps.current)[number] | undefined;
+      while (steps.current.length > depth) view = steps.current.pop();
+      if (view) {
+        setDirPath(view.dir);
+        setDirTrail(view.trail);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [course.code]);
   const folderLabel = dirTrail.map((f) => f.name).join(" / ");
   const starredPaths = useMemo(() => new Set(starred.map((f) => f.path)), [starred]);
   const [docs, setDocs] = useState<DocNode[]>([]);
@@ -3973,7 +3995,7 @@ function CourseDetailView({
         ).map(([key, label]) => (
           <button
             key={key}
-            onClick={() => onChangeSubTab(key)}
+            onClick={() => goSub(key)}
             className={`px-4 py-2.5 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
               subTab === key
                 ? "border-[var(--accent)] text-[var(--accent)]"
@@ -4122,7 +4144,7 @@ function CourseDetailView({
                       {dirTrail.length ? (
                         <button
                           type="button"
-                          onClick={() => setDir("/")}
+                          onClick={() => upTo("/")}
                           className="min-h-8 px-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] cursor-pointer"
                         >
                           {tr("rootFolder")}
@@ -4147,7 +4169,7 @@ function CourseDetailView({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => setDir(f.path)}
+                            onClick={() => upTo(f.path)}
                             title={f.name}
                             className="min-w-0 max-w-[8rem] sm:max-w-[16rem] truncate min-h-8 px-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] cursor-pointer"
                           >
@@ -4160,7 +4182,7 @@ function CourseDetailView({
                 </nav>
                 {parentDir && (
                   <button
-                    onClick={() => setDir(dirTrail.length > 1 ? dirTrail[dirTrail.length - 2].path : parentDir)}
+                    onClick={() => upTo(dirTrail.length > 1 ? dirTrail[dirTrail.length - 2].path : parentDir)}
                     className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-[var(--accent-text)] hover:bg-[var(--surface)] cursor-pointer"
                   >
                     <FolderUp className="w-3.5 h-3.5" />
@@ -4221,7 +4243,7 @@ function CourseDetailView({
                   <button
                     key={node.path}
                     type="button"
-                    onClick={() => setDir(node.path, node.name)}
+                    onClick={() => openDir(node.path, node.name)}
                     className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-[var(--surface-2)] cursor-pointer"
                   >
                     <Folder className="w-[1.125rem] h-[1.125rem] text-[var(--warn)] shrink-0" />
@@ -4321,7 +4343,7 @@ function CourseDetailView({
           <CourseToolsPanel
             lang={lang}
             courseCode={course.code}
-            onOpenTab={(t) => onChangeSubTab(t)}
+            onOpenTab={(t) => goSub(t)}
             onOpenInbox={onOpenInbox}
           />
         </section>

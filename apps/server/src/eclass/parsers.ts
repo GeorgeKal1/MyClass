@@ -1206,6 +1206,8 @@ export interface ParsedAssignmentDetail {
   title?: string;
   descriptionHtml: string;
   attachments: { name: string; url: string }[];
+  /** The files the student handed in (eClass links them as `?get=<submission id>`, without `file_type`). */
+  submittedFiles: { name: string; url: string }[];
   canSubmit: boolean;
   submissionType: "file" | "text" | "none";
   maxFiles: number;
@@ -1215,6 +1217,32 @@ export interface ParsedAssignmentDetail {
   existingSubmission?: string;
   /** Flash message rendered on the page (e.g. after a submission). */
   flashMessage?: { kind: "success" | "error" | "info"; text: string };
+}
+
+/**
+ * A link to a file the student handed in: `work/index.php?…&get=<submission id>` (also through a course
+ * unit's `view.php?res_type=assignment`). The teacher's own file carries `file_type=1`, feedback `getcomment=`.
+ */
+export function isOwnSubmissionLink(href: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(href.replace(/&amp;/g, "&"), "https://x.invalid/");
+  } catch {
+    return false;
+  }
+  if (!/\/modules\/(work\/index|units\/view)\.php$/.test(u.pathname)) return false;
+  return /^\d+$/.test(u.searchParams.get("get") ?? "") && u.searchParams.get("file_type") !== "1";
+}
+
+/** Changes the address of every link in a piece of HTML (`to` returns the new one, or undefined to keep it). */
+export function rewriteHtmlLinks(html: string, to: (href: string) => string | undefined): string {
+  if (!html) return html;
+  const $ = cheerio.load(`<div id="__links">${html}</div>`);
+  $("#__links a[href]").each((_, a) => {
+    const next = to($(a).attr("href") ?? "");
+    if (next) $(a).attr("href", next);
+  });
+  return $("#__links").html() ?? html;
 }
 
 export function parseAssignmentDetailHtml(html: string, pageUrl: string): ParsedAssignmentDetail {
@@ -1236,22 +1264,38 @@ export function parseAssignmentDetailHtml(html: string, pageUrl: string): Parsed
   // Assignment description + teacher-provided files live in cards of the main column
   const main = $("#main, .main-container").first();
   const scope = main.length ? main : $("body");
+
+  // Links stay relative on eClass ("/modules/work/…"): in the app they would point at myClass itself
+  scope.find("a[href]").each((_, a) => {
+    const url = absUrl(pageUrl, $(a).attr("href"));
+    if (url) $(a).attr("href", url);
+  });
+  scope.find("img[src]").each((_, img) => {
+    const url = absUrl(pageUrl, $(img).attr("src"));
+    if (url) $(img).attr("src", url);
+  });
+
+  const attachments: { name: string; url: string }[] = [];
+  const submittedFiles: { name: string; url: string }[] = [];
+  scope.find("a[href*='get='], a[href*='getcomment='], a[href*='download='], a[href*='file.php'], a[href*='get_file']").each((_, a) => {
+    if ($(a).closest("form").length) return;
+    const url = absUrl(pageUrl, $(a).attr("href"));
+    const name = $(a).text().replace(/\s+/g, " ").trim();
+    if (!url || !name) return;
+    const list = isOwnSubmissionLink(url) ? submittedFiles : attachments;
+    if (!list.some((x) => x.url === url)) list.push({ name, url });
+  });
+
   const descParts: string[] = [];
   scope.find(".card").each((_, card) => {
     const c = $(card);
     if (c.closest("form").length || c.find("form").length) return;
     if (c.parents(".card").length) return;
+    // The box with the student's own hand-in is shown by the app on its own (its files open in the app)
+    if (c.find("a[href]").toArray().some((a) => isOwnSubmissionLink($(a).attr("href") ?? ""))) return;
     const body = c.find(".card-body").first();
     const part = (body.length ? body : c).html()?.trim();
     if (part && stripHtml(part).length > 0) descParts.push(part);
-  });
-
-  const attachments: { name: string; url: string }[] = [];
-  scope.find("a[href*='get=1'], a[href*='download='], a[href*='file.php'], a[href*='get_file']").each((_, a) => {
-    if ($(a).closest("form").length) return;
-    const url = absUrl(pageUrl, $(a).attr("href"));
-    const name = $(a).text().replace(/\s+/g, " ").trim();
-    if (url && name && !attachments.some((x) => x.url === url)) attachments.push({ name, url });
   });
 
   let existingSubmission: string | undefined;
@@ -1280,6 +1324,7 @@ export function parseAssignmentDetailHtml(html: string, pageUrl: string): Parsed
     title: $("h1, .action-bar-title, .page-title").first().text().replace(/\s+/g, " ").trim() || undefined,
     descriptionHtml: descParts.slice(0, 3).join("<hr/>"),
     attachments: attachments.slice(0, 20),
+    submittedFiles: submittedFiles.slice(0, 20),
     canSubmit: form.length > 0,
     submissionType: form.length === 0 ? "none" : hasTextEditor && !hasFile ? "text" : "file",
     maxFiles: Math.max(1, Math.min(20, maxFiles || 1)),

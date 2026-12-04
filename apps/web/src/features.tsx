@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  FileText,
   FileUp,
   Paperclip,
   RefreshCw,
@@ -19,6 +20,7 @@ import { api } from "./api";
 import { safeHref, sanitizeHtml } from "./sanitize";
 import { weekdayShort } from "./format";
 import { SectionError, Skeleton } from "./ui";
+import { PortalFileViewer } from "./docviewer";
 
 const locale = (lang: Lang) => (lang === "el" ? "el-GR" : "en-GB");
 
@@ -500,6 +502,16 @@ export function AssignmentPanel({
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** A file of the assignment (its own, or one handed in) open in the app's viewer. */
+  const [openFile, setOpenFile] = useState<{ name: string; url: string } | null>(null);
+  /** Links in the description to files on eClass open in the viewer too (the server points them at the app). */
+  const openLinkedFile = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    const href = a?.getAttribute("href") ?? "";
+    if (!a || !href.startsWith(`/api/courses/${encodeURIComponent(courseCode)}/proxy?`)) return;
+    e.preventDefault();
+    setOpenFile({ name: a.textContent?.trim() || (lang === "el" ? "Αρχείο" : "File"), url: href });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -618,6 +630,7 @@ export function AssignmentPanel({
             {detail.descriptionHtml ? (
               <div
                 className="rich-text text-sm text-[var(--text)]"
+                onClick={openLinkedFile}
                 dangerouslySetInnerHTML={{ __html: sanitizeHtml(detail.descriptionHtml) }}
               />
             ) : (
@@ -629,22 +642,41 @@ export function AssignmentPanel({
             {detail.attachments.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {detail.attachments.map((f) => (
-                  <a
+                  <button
                     key={f.url}
-                    href={f.url}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90"
+                    type="button"
+                    onClick={() => setOpenFile(f)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 cursor-pointer"
                   >
                     <Paperclip className="w-3.5 h-3.5" />
                     {f.name}
-                  </a>
+                  </button>
                 ))}
               </div>
             )}
 
-            {detail.existingSubmission && (
-              <p className="text-xs text-[var(--muted)] rounded-lg bg-[var(--surface-2)] px-3 py-2">
-                {detail.existingSubmission}
-              </p>
+            {(detail.existingSubmission || (detail.submittedFiles?.length ?? 0) > 0) && (
+              <div className="rounded-lg bg-[var(--surface-2)] px-3 py-2 space-y-2">
+                {(detail.submittedFiles?.length ?? 0) > 0 && (
+                  <div>
+                    <div className="text-xs font-medium text-[var(--muted)]">{lang === "el" ? "Τα αρχεία που υπέβαλες" : "Files you handed in"}</div>
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      {detail.submittedFiles!.map((f) => (
+                        <button
+                          key={f.url}
+                          type="button"
+                          onClick={() => setOpenFile(f)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {f.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {detail.existingSubmission && <p className="text-xs text-[var(--muted)]">{detail.existingSubmission}</p>}
+              </div>
             )}
 
             {detail.canSubmit ? (
@@ -793,6 +825,9 @@ export function AssignmentPanel({
           </>
         ) : null}
       </div>
+      {openFile && (
+        <PortalFileViewer lang={lang} courseCode={courseCode} name={openFile.name} url={openFile.url} onClose={() => setOpenFile(null)} />
+      )}
     </div>
   );
 }
