@@ -2,6 +2,9 @@ import * as cheerio from "cheerio";
 import type { Assignment, CatalogCourse, Course } from "@myclass/shared";
 import {
   absUrl,
+  FILE_ICON,
+  fileExtension,
+  iconText,
   parseAnnouncementsAjax,
   parseAssignmentDetailHtml,
   parseAssignmentsHtml,
@@ -188,6 +191,9 @@ export function parseDocumentsHtml3x(html: string, pageUrl: string): ParsedDocum
     const iconDownload = row.find("a[href*='download=']").attr("href");
     const sizeText = tds.eq(tds.length - 3).text();
     const dateText = tds.eq(tds.length - 2).attr("title") || tds.eq(tds.length - 2).text();
+    const ext = isDir
+      ? undefined
+      : fileExtension([/\/file\.php\//.test(href) ? href : undefined, cb.attr("filepath"), hidden, iconDownload], iconText(row.find(FILE_ICON).first()));
     nodes.push({
       path,
       name,
@@ -195,6 +201,7 @@ export function parseDocumentsHtml3x(html: string, pageUrl: string): ParsedDocum
       size: isDir ? undefined : parseFileSize(sizeText),
       date: dateText.trim() ? parseEclassDate(dateText) : undefined,
       downloadUrl: absUrl(pageUrl, hidden || iconDownload || (!isDir ? href : undefined)),
+      ...(ext ? { ext } : {}),
     });
   });
   return { nodes, dirZipUrl };

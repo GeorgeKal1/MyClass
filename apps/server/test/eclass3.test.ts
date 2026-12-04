@@ -83,7 +83,9 @@ describe("Open eClass 3.x parsers (Ionian, ASPETE)", () => {
       isDir: false,
       size: 420500,
       downloadUrl: `${BASE}/modules/document/index.php?course=ASP101&download=/6a7b8c9d.pdf`,
+      ext: "pdf",
     });
+    expect(nodes[0].ext).toBeUndefined();
     expect(nodes[1].date).toBe(new Date(2026, 9, 15, 10, 19).toISOString());
   });
 

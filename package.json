@@ -1,7 +1,7 @@
 {
   "name": "myclass",
   "private": true,
-  "version": "6.1.0",
+  "version": "6.2.0",
   "description": "myClass – an unofficial assistant for the Open eClass of Greek universities",
   "workspaces": [
     "packages/*",

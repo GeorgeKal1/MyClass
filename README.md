@@ -52,7 +52,8 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 ### 4. Files and `.zip` downloads
 - **Browse course folders**: Navigate nested document folders and download individual lecture slides, PDFs, and lab exercises.
 - **Every PDF opens in the app**: PDFs are drawn by the app itself (pdf.js), so they show on every browser, also on Android (no built-in viewer), on iPhone (not only the first page) and when eClass sends a file without a PDF type. Page counter, zoom (buttons, Ctrl + wheel, pinch, double-click), selectable text, and a prompt for password-protected PDFs.
-- **Back goes one step**: in a course every folder and tab you open is one step, so Back (the app's, the browser's or the phone's back gesture) goes up one level at a time instead of straight to the course list.
+- **Back in a course**: the first Back from a folder or another tab returns to the course's files, the next one to the course list. The same with the app's Back, the browser's and the phone's back gesture.
+- **Knows the file type**: a file whose title has no extension (*Personal Notes Part I*) is still recognized as a PDF, Word file or picture from eClass' address for it, its stored name or its icon, or from the file itself when it opens, and gets the preview, *Summary* and *Study* like any other.
 - **Assignment files**: an assignment lists the files you handed in apart from the teacher's files. Both, and file links in its description, open in the app; if eClass answers with a page instead of the file, you get a clear message.
 - **Per-course `.zip`**: Download all files of a course at once (`/api/courses/:code/documents/zip`).
 - **Per-semester and all-courses `.zip`**: Download a whole semester (`Α_εξάμηνο.zip`) or every course, organized into `Εξάμηνο / Μάθημα / ...` folders.

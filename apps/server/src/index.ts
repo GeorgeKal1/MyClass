@@ -747,7 +747,7 @@ app.get("/api/courses/:code/proxy", async (c) => {
     },
   );
   // `inline=1`: the app's own viewer (a PDF, picture or video), the same rules as course files
-  const inlineType = c.req.query("inline") === "1" ? previewableMime(file.filename, file.contentType) : null;
+  const inlineType = c.req.query("inline") === "1" ? previewableMime(file.filename, file.contentType, file.body) : null;
   c.header("Content-Type", inlineType ?? file.contentType);
   c.header("Content-Disposition", `${inlineType ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
   if (inlineType) {
@@ -855,7 +855,7 @@ app.get("/api/courses/:code/documents/file", async (c) => {
   // `inline=1`: the in-app preview. A copy opened in the last hours will do (no second visit on eClass)
   const wantsInline = c.req.query("inline") === "1";
   const file = await asStudent(() => connector.downloadFile(code, filePath, { reuseOpened: wantsInline }));
-  const inlineType = wantsInline ? previewableMime(file.filename, file.contentType) : null;
+  const inlineType = wantsInline ? previewableMime(file.filename, file.contentType, file.body) : null;
 
   c.header("Content-Type", inlineType ?? file.contentType);
   c.header(
@@ -882,9 +882,10 @@ app.get("/api/courses/:code/documents/file", async (c) => {
 
 /**
  * Files the browser can show by itself in the preview frame. HTML, SVG and anything scriptable are
- * never served inline: they would run on this origin.
+ * never served inline: they would run on this origin. A PDF eClass sends with no type and a name
+ * without ".pdf" is known by its first bytes.
  */
-function previewableMime(filename: string, contentType: string): string | null {
+function previewableMime(filename: string, contentType: string, body?: unknown): string | null {
   const ext = (filename.split(".").pop() || "").toLowerCase();
   const byExt: Record<string, string> = {
     pdf: "application/pdf",
@@ -902,7 +903,8 @@ function previewableMime(filename: string, contentType: string): string | null {
   };
   if (byExt[ext]) return byExt[ext];
   const ct = contentType.split(";")[0].trim().toLowerCase();
-  return Object.values(byExt).includes(ct) ? ct : null;
+  if (Object.values(byExt).includes(ct)) return ct;
+  return Buffer.isBuffer(body) && body.subarray(0, 5).toString("latin1") === "%PDF-" ? "application/pdf" : null;
 }
 
 /** Text of a Word / PowerPoint / Excel / plain-text file for the in-app preview. */

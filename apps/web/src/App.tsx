@@ -82,7 +82,7 @@ import { courseColor, IconButton, LogoToggle } from "./ui";
 import { AiBot, BumpBadge, FloatingIcons, NavIcon, type NavAnim } from "./motion";
 import { StatsView } from "./stats";
 import { StudyButton } from "./study";
-import { aiReadable, DocumentViewer, type DocTab } from "./docviewer";
+import { aiReadable, DocumentViewer, formatDocDate, type DocTab } from "./docviewer";
 import { useLongPress } from "./press";
 import { linkLabel, noteTitle, NotesView, useNotes } from "./notes";
 import { ComposeMessage, ReplyBox } from "./compose";
@@ -766,14 +766,14 @@ function Workspace({
   }, [tab, selectedCourseCode, courseSubTab, noteId]);
 
   /**
-   * A step inside a course (a folder opened, another tab) is an entry of its own, so Back (the app's
-   * button, the browser's, a phone's back gesture) undoes just that step. `depth` is the step's number.
+   * The first move away from a course's files (a folder opened, another tab) is an entry of its own, so
+   * Back (the app's button, the browser's, a phone's back gesture) returns to the files before leaving.
    */
   const pushCourseStep = useCallback((depth: number) => {
     window.history.pushState({ courseStep: depth }, "", window.location.pathname + window.location.search);
     inAppHistoryRef.current += 1;
   }, []);
-  /** Several course steps back at once (a folder higher up the path). */
+  /** Back `n` course steps (to the files, from the path bar or a tab). */
   const backCourseSteps = useCallback((n: number) => {
     inAppHistoryRef.current = Math.max(0, inAppHistoryRef.current - (n - 1));
     window.history.go(-n);
@@ -1018,7 +1018,6 @@ function Workspace({
     springPageBack(current, releaseVelocity);
   };
 
-  const enrolledCount = useMemo(() => courses.filter((c) => !c.archived).length, [courses]);
   const currentTabIndex = TAB_ORDER.indexOf(tab);
   const tabLabels: Record<Tab, string> = {
     home: tr("navHome"),
@@ -1037,7 +1036,6 @@ function Workspace({
       icon: <BookOpen className="w-4 h-4" />,
       label: tr("navCourses"),
       anim: "courses",
-      badge: enrolledCount || undefined,
       onClick: () => navigateTab("courses", null, "enrolled"),
     },
     { tab: "inbox", icon: <Bell className="w-4 h-4" />, label: tr("navInbox"), anim: "inbox", badge: inboxBadge || undefined, onClick: () => navigateTab("inbox") },
@@ -1490,7 +1488,6 @@ function Workspace({
           icon={<BookOpen className="w-5 h-5" />}
           label={tr("navCourses")}
           anim="courses"
-          badge={enrolledCount || undefined}
           active={tab === "courses"}
           onClick={() => navigateTab("courses", null, "enrolled")}
         />
@@ -3595,14 +3592,14 @@ function DocFileRow({
             {node.name}
           </span>
           <span className="block text-xs text-[var(--muted)] mt-0.5 line-clamp-2">
-            {detail ?? [formatDocSize(node.size), node.date].filter(Boolean).join(" · ")}
+            {detail ?? [formatDocSize(node.size), formatDocDate(node.date, lang)].filter(Boolean).join(" · ")}
           </span>
         </span>
       </button>
 
       <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
         {/* Phones: summary and study are tabs in the file window, so the name keeps the room */}
-        {aiReadable(node.name) && (
+        {aiReadable(node) && (
           <span className="hidden sm:contents">
             <DocumentSummaryButton lang={lang} courseCode={courseCode} path={node.path} open={false} onToggle={() => onOpen("summary")} />
             <StudyButton lang={lang} open={false} onToggle={() => onOpen("study")} />
@@ -3672,7 +3669,7 @@ function CourseDetailView({
   focusAssignmentId?: string | null;
   onOpenInbox: () => void;
   onBack: () => void;
-  /** A step inside the course (folder, tab) became a history entry; `depth` is how many steps in. */
+  /** The first move away from the course's files (folder, tab) became a history entry; `depth` is 1. */
   onStep: (depth: number) => void;
   /** Go back `n` steps inside the course. */
   onStepsBack: (n: number) => void;
@@ -3695,48 +3692,52 @@ function CourseDetailView({
     });
   };
   /**
-   * The views before each step taken inside this course (folder and tab), oldest first. Back pops
-   * them one at a time; the tab comes back from the address, the folder from here.
+   * Back inside a course has two stops: the view the course opened on (its files), then the page
+   * before the course. The first move away from it (a folder, another tab) is one history entry and
+   * the moves after it change that same entry, so one Back always lands on the files.
    */
-  const steps = useRef<Array<{ dir: string; trail: Array<{ path: string; name: string }>; sub: CourseSubTab }>>([]);
-  const step = () => {
-    steps.current.push({ dir, trail: dirTrail, sub: subTab });
-    onStep(steps.current.length);
+  const home = useRef<{ dir: string; trail: Array<{ path: string; name: string }>; sub: CourseSubTab } | null>(null);
+  const leaveHome = () => {
+    if (home.current) return;
+    home.current = { dir, trail: dirTrail, sub: subTab };
+    onStep(1);
   };
-  /** Opens a folder inside the open one: one step. */
+  /** Going to the view the course opened on: Back to it, so no extra entry is left behind. */
+  const isHome = (path: string, sub: CourseSubTab) => home.current !== null && home.current.dir === path && home.current.sub === sub;
+  /** Opens a folder inside the open one. */
   const openDir = (path: string, name: string) => {
-    step();
+    leaveHome();
     setDir(path, name);
   };
-  /** A folder higher up (path bar, Up): back through the steps that led down from it, if it was one. */
+  /** A folder higher up (path bar, Up). */
   const upTo = (path: string) => {
-    const list = steps.current;
-    for (let j = list.length - 1; j >= 0; j--) {
-      if (list[j].sub !== subTab) break;
-      if (list[j].dir === path) {
-        onStepsBack(list.length - j);
-        return;
-      }
+    if (isHome(path, subTab)) {
+      onStepsBack(1);
+      return;
     }
-    step();
+    leaveHome();
     setDir(path);
   };
   const goSub = (t: CourseSubTab) => {
     if (t === subTab) return;
-    step();
+    if (isHome(dir, t)) {
+      onStepsBack(1);
+      return;
+    }
+    leaveHome();
     onChangeSubTab(t);
   };
   useEffect(() => {
-    steps.current = [];
+    home.current = null;
     const onPop = () => {
       if (routeFromLocation().course !== course.code) return;
       const depth = (window.history.state as { courseStep?: number } | null)?.courseStep ?? 0;
-      let view: (typeof steps.current)[number] | undefined;
-      while (steps.current.length > depth) view = steps.current.pop();
-      if (view) {
-        setDirPath(view.dir);
-        setDirTrail(view.trail);
-      }
+      const view = home.current;
+      if (depth > 0 || !view) return;
+      // Back on the view the course opened on (the tab comes back from the address)
+      home.current = null;
+      setDirPath(view.dir);
+      setDirTrail(view.trail);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);

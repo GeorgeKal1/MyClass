@@ -214,6 +214,8 @@ export interface DocNode {
   size?: number;
   date?: string;
   downloadUrl?: string;
+  /** The file's real extension ("pdf"), from eClass' address, stored path or icon: the title may have none. */
+  ext?: string;
 }
 
 export interface Assignment {

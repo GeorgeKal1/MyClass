@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  fileExtension,
   parseAnnouncementsAjax,
   parseAssignmentsHtml,
   parseCasLoginForm,
@@ -124,6 +125,16 @@ describe("Open eClass 4.x parsers", () => {
             <td></td>
           </tr>
           <tr class="visible">
+            <td class="checkbox_td"><input type="checkbox" isDir="0" filepath="/6a7b8c9d.pdf" cbid="3"/></td>
+            <td class="fileURL-th">
+              <span class="fa-regular fa-file-pdf"></span>
+              <a class="fileModal" href="/modules/document/file.php/TMA117/Personal%20Notes%20Part%20I.pdf">Personal Notes Part I</a>
+            </td>
+            <td>1.5 MB</td>
+            <td>08-11-2020</td>
+            <td></td>
+          </tr>
+          <tr class="visible">
             <td class="checkbox_td"><input type="checkbox" isDir="0" filepath="/Guide.pdf" cbid="2"/></td>
             <td class="fileURL-th">
               <input type="hidden" value="/modules/document/index.php?course=TMA117&amp;download=FILEREF"/>
@@ -138,9 +149,22 @@ describe("Open eClass 4.x parsers", () => {
     `;
     const parsed = parseDocumentsHtml(html, "https://thales.cs.unipi.gr/modules/document/index.php?course=TMA117");
     expect(parsed.dirZipUrl).toBe("https://thales.cs.unipi.gr/modules/document/index.php?course=TMA117&download=ROOTREF");
-    expect(parsed.nodes).toHaveLength(2);
+    expect(parsed.nodes).toHaveLength(3);
     expect(parsed.nodes[0]).toMatchObject({ path: "/lectures", name: "Σημειώσεις", isDir: true });
-    expect(parsed.nodes[1]).toMatchObject({ path: "/Guide.pdf", name: "Guide.pdf", isDir: false, size: 420_000 });
+    expect(parsed.nodes[0].ext).toBeUndefined();
+    // A title without ".pdf": the file's own address says what it is
+    expect(parsed.nodes[1]).toMatchObject({ path: "/6a7b8c9d.pdf", name: "Personal Notes Part I", ext: "pdf" });
+    expect(parsed.nodes[2]).toMatchObject({ path: "/Guide.pdf", name: "Guide.pdf", isDir: false, size: 420_000, ext: "pdf" });
+  });
+
+  it("reads a file's real extension from its address, stored path, download link or icon", () => {
+    expect(fileExtension(["https://x.gr/modules/document/file.php/TMA117/Week%203/Notes%20Part%20II.PPTX"])).toBe("pptx");
+    expect(fileExtension([undefined, "/5f1a2b3c.docx"])).toBe("docx");
+    expect(fileExtension(["/modules/document/index.php?course=TMA117&amp;download=/6a7b8c9d.pdf"])).toBe("pdf");
+    // A page address or a path without a type says nothing; the icon still can
+    expect(fileExtension(["/modules/document/index.php?course=TMA117", "/5f1a2b3c"], "fa-regular fa-file-pdf ")).toBe("pdf");
+    expect(fileExtension(["/5f1a2b3c"], " /template/modern/img/pdf.png")).toBe("pdf");
+    expect(fileExtension(["/5f1a2b3c"], "fa fa-file-o ")).toBeUndefined();
   });
 
   it("parses student assignments table", () => {

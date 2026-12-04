@@ -319,10 +319,37 @@ export type DocTab = "preview" | "summary" | "study";
 
 type PreviewKind = "pdf" | "image" | "video" | "audio" | "text" | "none";
 
-const extOf = (name: string) => (name.split(".").pop() || "").toLowerCase();
+/** A file as its type is read: the title, the stored path and the extension eClass' listing gave. */
+type FileLike = { name: string; path?: string; ext?: string };
 
-function previewKind(name: string): PreviewKind {
-  const ext = extOf(name);
+const extOf = (name: string) => name.match(/\.([a-z0-9]{1,5})$/i)?.[1].toLowerCase() ?? "";
+
+/**
+ * The file's real extension: the one eClass' listing found (address, stored path or icon), else the
+ * title's, else the stored path's. A title like "Personal Notes Part I" has none.
+ */
+export function fileExt(file: FileLike | string): string {
+  if (typeof file === "string") return extOf(file);
+  const found = [file.ext ?? "", extOf(file.name), extOf(file.path ?? "")];
+  return found.find((e) => kindOfExt(e) !== "none") ?? found.find(Boolean) ?? "";
+}
+
+function previewKind(file: FileLike | string): PreviewKind {
+  return kindOfExt(fileExt(file));
+}
+
+/** What the file's own type says, when its name says nothing. */
+function kindOfType(contentType: string): PreviewKind {
+  const ct = contentType.split(";")[0].trim().toLowerCase();
+  if (ct === "application/pdf") return "pdf";
+  if (/^image\/(png|jpeg|gif|webp)$/.test(ct)) return "image";
+  if (/^video\/(mp4|webm)$/.test(ct)) return "video";
+  if (/^audio\/(mpeg|wav|ogg|mp4)$/.test(ct)) return "audio";
+  if (/^text\/(plain|csv|markdown)$|^application\/(json|xml)$|officedocument\.(wordprocessingml|presentationml|spreadsheetml)/.test(ct)) return "text";
+  return "none";
+}
+
+function kindOfExt(ext: string): PreviewKind {
   if (ext === "pdf") return "pdf";
   if (/^(png|jpe?g|gif|webp)$/.test(ext)) return "image";
   if (/^(mp4|webm)$/.test(ext)) return "video";
@@ -338,9 +365,18 @@ function previewKind(name: string): PreviewKind {
 }
 
 /** What AI summary / study can read (same list as the server's document reader). */
-export function aiReadable(name: string): boolean {
-  const kind = previewKind(name);
-  return kind === "pdf" || kind === "image" || kind === "text";
+export function aiReadable(file: FileLike | string): boolean {
+  return readableKind(previewKind(file));
+}
+
+const readableKind = (kind: PreviewKind) => kind === "pdf" || kind === "image" || kind === "text";
+
+/** A course file's date as a short day ("30 Νοε 2025"); anything that is not a date stays as written. */
+export function formatDocDate(date: string | undefined, lang: Lang): string | null {
+  if (!date) return null;
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return date;
+  return d.toLocaleDateString(lang === "el" ? "el-GR" : "en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
 function formatSize(bytes: number | undefined, lang: Lang): string | null {
@@ -371,7 +407,10 @@ export function DocumentViewer({
   const [tab, setTab] = useState<DocTab>(initialTab);
   /** The AI chat about this file: beside the file on a wide screen, under it on a phone. */
   const [askOpen, setAskOpen] = useState(false);
-  const canAsk = aiReadable(node.name);
+  /** What the file turned out to be once opened, when its name and eClass' listing did not tell */
+  const [sniffed, setSniffed] = useState<PreviewKind | null>(null);
+  const readable = aiReadable(node) || (sniffed !== null && readableKind(sniffed));
+  const canAsk = readable;
   // A tab stays mounted once opened, so going back to it keeps its state (and asks the AI nothing new)
   const [visited, setVisited] = useState<Set<DocTab>>(() => new Set([initialTab]));
   const contentRef = useRef<HTMLDivElement>(null);
@@ -391,11 +430,11 @@ export function DocumentViewer({
       );
     }
   };
-  const meta = [formatSize(node.size, lang), node.date].filter(Boolean).join(" · ");
+  const meta = [formatSize(node.size, lang), formatDocDate(node.date, lang)].filter(Boolean).join(" · ");
   const tabs: Array<[DocTab, string, React.ReactNode]> = [
     ["preview", el ? "Προεπισκόπηση" : "Preview", <Eye key="p" className="w-4 h-4" />],
     // Summary and study only for files the AI can read
-    ...(aiReadable(node.name)
+    ...(readable
       ? ([
           ["summary", el ? "Σύνοψη AI" : "AI summary", <ScrollText key="s" className="w-4 h-4" />],
           ["study", el ? "Μελέτη" : "Study", <GraduationCap key="g" className="w-4 h-4" />],
@@ -502,7 +541,7 @@ export function DocumentViewer({
         <div ref={contentRef} className="absolute inset-0">
         {visited.has("preview") && (
           <div hidden={tab !== "preview"} className="absolute inset-0">
-            <FilePreview lang={lang} courseCode={courseCode} node={node} />
+            <FilePreview lang={lang} courseCode={courseCode} node={node} onKind={setSniffed} />
           </div>
         )}
         {visited.has("summary") && (
@@ -643,15 +682,21 @@ export function FilePreview({
   courseCode,
   node,
   textPreview = true,
+  onKind,
 }: {
   lang: Lang;
   courseCode: string;
   node: DocNode;
   /** Word, slides and plain text are read from course Documents only; elsewhere they are downloaded. */
   textPreview?: boolean;
+  /** What the file turned out to be, when its name and eClass' listing did not say. */
+  onKind?: (kind: PreviewKind) => void;
 }) {
   const el = lang === "el";
-  const found = previewKind(node.name);
+  const named = previewKind(node);
+  /** The type the file itself gave once fetched (its name said nothing) */
+  const [sniffed, setSniffed] = useState<PreviewKind | null>(null);
+  const found = named !== "none" ? named : (sniffed ?? "none");
   const kind = found === "text" && !textPreview ? "none" : found;
   const fileUrl = node.downloadUrl ? `${node.downloadUrl}&inline=1` : null;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -659,13 +704,14 @@ export function FilePreview({
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(kind !== "none");
+  const [loading, setLoading] = useState(named === "none" ? Boolean(fileUrl) : !(named === "text" && !textPreview));
 
   useEffect(() => {
     let cancelled = false;
     let made: string | null = null;
     setError(null);
-    if (kind === "text") {
+    setSniffed(null);
+    const loadText = () => {
       const key = `${courseCode}|${node.path}|${lang}`;
       const memo = textMemo.get(key);
       if (memo) {
@@ -689,9 +735,19 @@ export function FilePreview({
         })
         .catch((e: Error) => !cancelled && setError(e.message))
         .finally(() => !cancelled && setLoading(false));
-    } else if (kind !== "none" && fileUrl) {
+    };
+    const settle = (k: PreviewKind) => {
+      if (cancelled) return;
+      setSniffed(k);
+      onKind?.(k);
+    };
+    const want = named === "text" && !textPreview ? "none" : named;
+    if (want === "text") {
+      loadText();
+    } else if (fileUrl && (want !== "none" || named === "none")) {
       setLoading(true);
       setPdfData(null);
+      let toText = false;
       // Fetched first so a failure (eClass session ended, file gone) shows as a message, not a broken frame
       fetch(fileUrl, { credentials: "same-origin" })
         .then(async (res) => {
@@ -699,11 +755,25 @@ export function FilePreview({
             const body = (await res.json().catch(() => null)) as { error?: string } | null;
             throw new Error(body?.error || (el ? "Το αρχείο δεν άνοιξε." : "The file did not open."));
           }
-          return res.blob();
-        })
-        .then(async (blob) => {
+          let as: PreviewKind = want;
+          if (as === "none") {
+            // The name says nothing: the type the server read from the file decides
+            as = kindOfType(res.headers.get("content-type") ?? "");
+            if (as === "none" || as === "text") {
+              void res.body?.cancel();
+              if (as === "text" && textPreview && !cancelled) {
+                toText = true;
+                settle("text");
+                loadText();
+              } else {
+                settle("none");
+              }
+              return;
+            }
+          }
+          const blob = await res.blob();
           if (cancelled) return;
-          if (kind === "pdf") {
+          if (as === "pdf") {
             const bytes = await blob.arrayBuffer();
             if (cancelled) return;
             setPdfData(bytes);
@@ -713,9 +783,10 @@ export function FilePreview({
             made = URL.createObjectURL(blob);
           }
           setBlobUrl(made);
+          if (named === "none") settle(as);
         })
         .catch((e: Error) => !cancelled && setError(e.message))
-        .finally(() => !cancelled && setLoading(false));
+        .finally(() => !cancelled && !toText && setLoading(false));
     } else {
       setLoading(false);
     }
@@ -724,7 +795,7 @@ export function FilePreview({
       if (made) URL.revokeObjectURL(made);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [courseCode, node.path, kind]);
+  }, [courseCode, node.path, named]);
 
   if (loading) {
     return (
@@ -738,7 +809,7 @@ export function FilePreview({
   if (error || kind === "none") {
     const message =
       error ??
-      (el ? `Τα αρχεία .${extOf(node.name) || "?"} δεν έχουν προεπισκόπηση.` : `.${extOf(node.name) || "?"} files have no preview.`);
+      (el ? `Τα αρχεία .${fileExt(node) || "?"} δεν έχουν προεπισκόπηση.` : `.${fileExt(node) || "?"} files have no preview.`);
     // The PDF arrived but could not be drawn: the browser's own viewer may still read it
     const openUrl = kind === "pdf" ? (blobUrl ?? fileUrl) : null;
     return (
@@ -777,7 +848,7 @@ export function FilePreview({
     return (
       <div className="h-full overflow-y-auto">
         <div className="max-w-3xl mx-auto px-5 sm:px-8 py-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-          <PlainText text={text ?? ""} code={/^(c|h|cpp|hpp|cc|java|py|js|ts|sql|sh|r|m|php|cs|go|rs|kt|swift|rb|json|xml|ya?ml|ini|log|csv|tsv)$/.test(extOf(node.name))} />
+          <PlainText text={text ?? ""} code={/^(c|h|cpp|hpp|cc|java|py|js|ts|sql|sh|r|m|php|cs|go|rs|kt|swift|rb|json|xml|ya?ml|ini|log|csv|tsv)$/.test(fileExt(node))} />
         </div>
       </div>
     );

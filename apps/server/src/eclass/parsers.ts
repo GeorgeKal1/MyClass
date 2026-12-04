@@ -32,6 +32,38 @@ export function absUrl(base: string, href?: string | null): string | undefined {
   }
 }
 
+/**
+ * A course file's real extension. Its title can have none ("Personal Notes Part I"), but eClass'
+ * address for it ends in the file's own name (`file.php/CODE/notes.pdf`), its stored path keeps the
+ * extension (`/6a7b8c9d.pdf`, also in `download=`), and its icon tells the type (`fa-file-pdf`).
+ */
+export function fileExtension(sources: Array<string | null | undefined>, icon = ""): string | undefined {
+  for (const source of sources) {
+    if (!source) continue;
+    let s = source.replace(/&amp;/g, "&");
+    const download = s.match(/[?&]download=([^&#]+)/);
+    s = download ? download[1] : s.split(/[?#]/)[0];
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      /* keeps it as written */
+    }
+    const ext = s.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+    if (ext && !/^(php|html?)$/i.test(ext)) return ext.toLowerCase();
+  }
+  if (/file-pdf|\/pdf\.(png|gif|svg)/i.test(icon)) return "pdf";
+  if (/file-(image|picture)|\/(image|jpg|png)\.(png|gif|svg)/i.test(icon)) return "png";
+  if (/file-(video|movie)/i.test(icon)) return "mp4";
+  if (/file-(audio|sound)/i.test(icon)) return "mp3";
+  return undefined;
+}
+
+/** The row's file icon (`row.find(FILE_ICON).first()`) as fileExtension reads it: its classes and image. */
+export const FILE_ICON = "[class*='fa-file'], img[src]";
+export function iconText(icon: { attr(name: string): string | undefined }): string {
+  return `${icon.attr("class") ?? ""} ${icon.attr("src") ?? ""}`;
+}
+
 export function stripHtml(html: string): string {
   const $ = cheerio.load(`<div>${html}</div>`);
   return $("div").text().replace(/\s+/g, " ").trim();
@@ -742,6 +774,7 @@ export function parseDocumentsHtml(html: string, pageUrl: string): ParsedDocumen
     const hiddenDownload = fileCell.find("input[type='hidden'][value*='download=']").attr("value");
     const cmdDownload = row.find("a[href*='download=']").attr("href");
     const downloadUrl = absUrl(pageUrl, hiddenDownload || cmdDownload || (!isDir ? href : undefined));
+    const ext = isDir ? undefined : fileExtension([/\/file\.php\//.test(href) ? href : undefined, pathFromCb, hiddenDownload, cmdDownload], iconText(row.find(FILE_ICON).first()));
 
     const tds = row.find("td");
     const sizeText = tds.eq(tds.length - 3).text();
@@ -754,6 +787,7 @@ export function parseDocumentsHtml(html: string, pageUrl: string): ParsedDocumen
       size: isDir ? undefined : parseFileSize(sizeText),
       date: dateText?.trim() ? parseEclassDate(dateText) : undefined,
       downloadUrl,
+      ...(ext ? { ext } : {}),
     });
   });
 
