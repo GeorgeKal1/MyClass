@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
-import { parseAssignmentsHtml, parseCatalogHtml } from "../src/eclass/parsers.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { parseAssignmentDetailHtml, parseAssignmentsHtml, parseCatalogHtml, parseEclassDate } from "../src/eclass/parsers.js";
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "myclass-aegean-test-"));
 
@@ -181,5 +181,54 @@ describe("department from the username (generic profile)", () => {
     expect(p.needsDepartment(u)).toBe(false);
     expect(p.userDepartmentId(u)).toBe("main:118");
     expect(p.departments(u)[0].name).toBe("Τμήμα Οικονομικής και Διοίκησης Τουρισμού");
+  });
+});
+
+// thales.cs.unipi.gr (4.4), 2026-12-14: the day after its deadline, an assignment's date is a word
+describe("deadlines written as yesterday, today or tomorrow", () => {
+  afterEach(() => vi.useRealTimers());
+  const PAGE = "https://thales.cs.unipi.gr/modules/work/index.php?course=TMC143";
+  const RELATIVE = `
+<table id='assignment_table_TMC143' class='table-default'>
+  <thead><tr class='list-header'><th>Τίτλος</th><th>Προθεσμία υποβολής</th><th>Υποβλήθηκε</th><th>Βαθμός</th></tr></thead>
+  <tbody>
+    ${row(`<td><a href='/modules/work/index.php?course=TMC143&id=3136'>Ανακοίνωση 1ης Εργασίας</a><div><small class='text-muted'>Ατομική εργασία</small></div></td>
+      <td data-sort='1'>χθες - 11:59 μ.μ.<div><small class='label label-danger'>έχει λήξει</small></div></td>
+      <td class='text-center'><i class='fa-solid fa-check'></i><br></td><td class='text-center'></td>`)}
+    ${row(`<td><a href='/modules/work/index.php?course=TMC143&id=3140'>Άσκηση</a></td>
+      <td data-sort='2'>αύριο - 9:00 π.μ.<div><small class='label label-warning'>απομένει 1 ημέρα</small></div></td>
+      <td class='text-center'><i class='fa-regular fa-hourglass-half'></i><br></td><td class='text-center'></td>`)}
+    ${row(`<td><a href='/modules/work/index.php?course=TMC143&id=3177'>2η εργασία</a></td>
+      <td data-sort='3'>22-01-2027 23:59<div><small class='label label-success'>απομένουν 38 ημέρες</small></div></td>
+      <td class='text-center'><i class='fa-regular fa-hourglass-half'></i><br></td><td class='text-center'></td>`)}
+  </tbody>
+</table>`;
+
+  it("keeps the row, with its date and its hand-in", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 14, 2, 30));
+    const list = parseAssignmentsHtml(RELATIVE, PAGE, "TMC143");
+    expect(list.map((a) => [a.id, a.submitted, a.deadline])).toEqual([
+      ["TMC143:3136", true, new Date(2026, 11, 13, 23, 59).toISOString()],
+      ["TMC143:3140", false, new Date(2026, 11, 15, 9, 0).toISOString()],
+      ["TMC143:3177", false, new Date(2027, 0, 22, 23, 59).toISOString()],
+    ]);
+  });
+
+  it("reads every relative word, the longer ones first", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 14, 12, 0));
+    expect(parseEclassDate("προχθές - 10:00 π.μ.")).toBe(new Date(2026, 11, 12, 10, 0).toISOString());
+    expect(parseEclassDate("σήμερα - 1:14 μ.μ.")).toBe(new Date(2026, 11, 14, 13, 14).toISOString());
+    expect(parseEclassDate("μεθαύριο - 8:00 μ.μ.")).toBe(new Date(2026, 11, 16, 20, 0).toISOString());
+    expect(parseEclassDate("tomorrow - 11:59 pm")).toBe(new Date(2026, 11, 15, 23, 59).toISOString());
+  });
+
+  it("takes the assignment's title on its own page, not the course heading", () => {
+    const html = `<div id="main"><h1>Μάθημα : ΤΕΧΝΟΛΟΓΙΑ ΛΟΓΙΣΜΙΚΟΥ ΒΑΣΙΣΜΕΝΗ ΣΕ ΠΡΟΤΥΠΑ</h1>
+      <div class="col-md-9 col-12 title-default-line-height" id="assignment_title">
+        Ανακοίνωση 1ης Εργασίας
+      </div></div>`;
+    expect(parseAssignmentDetailHtml(html, PAGE + "&id=3136").title).toBe("Ανακοίνωση 1ης Εργασίας");
   });
 });

@@ -95,21 +95,33 @@ function applyGreekMeridiem(hour: number, lower: string): number {
 
 /**
  * Parses dates formatted by Open eClass `format_locale_date()`:
- * - Relative Greek dates: "σήμερα - 1:14 μ.μ.", "χθες - 7:47 μ.μ.", "προχθές - 10:00 π.μ."
+ * - Relative dates: "σήμερα - 1:14 μ.μ.", "χθες - 7:47 μ.μ.", "προχθές - 10:00 π.μ.", "αύριο - 11:59 μ.μ."
+ *   (a deadline of yesterday or tomorrow), and the English "today", "yesterday", "tomorrow"
  * - Numeric dates (4-digit or 2-digit year): "13-11-2026 14:30", "29/10/12, 10:19 π.μ.", "25/11/25"
  * - Greek month names: "13 Νοεμβρίου 2026, 2:30 μ.μ."
  * - ISO / RFC-2822 strings
  */
+/** Days before today a relative eClass date means (negative: ahead), or undefined when it names no day. */
+export function relativeDayOffset(lower: string): number | undefined {
+  // Longer words first: "προχθές" holds "χθες", "μεθαύριο" holds "αύριο"
+  if (lower.includes("προχθές") || lower.includes("προχθες")) return 2;
+  if (lower.includes("χθες") || /\byesterday\b/.test(lower)) return 1;
+  if (lower.includes("μεθαύριο") || lower.includes("μεθαυριο")) return -2;
+  if (lower.includes("αύριο") || lower.includes("αυριο") || /\btomorrow\b/.test(lower)) return -1;
+  if (lower.includes("σήμερα") || lower.includes("σημερα") || /\btoday\b/.test(lower)) return 0;
+  return undefined;
+}
+
 export function parseEclassDate(raw?: string | null): string {
   if (!raw) return new Date().toISOString();
   const s = raw.replace(/\s+/g, " ").trim();
   if (!s) return new Date().toISOString();
   const lower = s.toLowerCase();
 
-  // 1. Relative Greek dates ("σήμερα", "χθες", "προχθές")
-  if (lower.includes("σήμερα") || lower.includes("χθες") || lower.includes("προχθές")) {
+  // 1. Relative dates: days back ("χθες") or, for a deadline, ahead ("αύριο")
+  const offsetDays = relativeDayOffset(lower);
+  if (offsetDays !== undefined) {
     const now = new Date();
-    const offsetDays = lower.includes("προχθές") ? 2 : lower.includes("χθες") ? 1 : 0;
     const timeMatch = lower.match(/(\d{1,2}):(\d{2})/);
     const hh = timeMatch ? applyGreekMeridiem(Number(timeMatch[1]), lower) : 12;
     const mm = timeMatch ? Number(timeMatch[2]) : 0;
@@ -839,8 +851,12 @@ export function parseAssignmentsHtml(
     }
     // Only a real date counts: text like "2 ημέρες" would otherwise parse as "now" and the deadline would vanish
     const greekMonth = Object.keys(GREEK_MONTHS).some((p) => deadlineRaw.toLowerCase().includes(p));
+    // eClass writes a deadline of yesterday, today or tomorrow as a word ("χθες - 11:59 μ.μ."). Without
+    // it, an assignment the day after its deadline had "no date", was dropped as expired, and its
+    // hand-in could never be checked
+    const relativeDay = relativeDayOffset(deadlineRaw.toLowerCase()) !== undefined && /\d{1,2}:\d{2}/.test(deadlineRaw);
     const hasDeadline =
-      (/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(deadlineRaw) || (greekMonth && /\d{4}/.test(deadlineRaw))) &&
+      (/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(deadlineRaw) || (greekMonth && /\d{4}/.test(deadlineRaw)) || relativeDay) &&
       !/χωρίς|no deadline|δεν υπάρχει|έχει λήξει/i.test(deadlineRaw);
 
     // Skip assignments that are marked expired without a valid date
@@ -1355,7 +1371,10 @@ export function parseAssignmentDetailHtml(html: string, pageUrl: string): Parsed
     : undefined;
 
   return {
-    title: $("h1, .action-bar-title, .page-title").first().text().replace(/\s+/g, " ").trim() || undefined,
+    // The page's own title field first: on 4.4 the page heading is the course ("Μάθημα : …")
+    title:
+      ($("#assignment_title").first().text() || $("h1, .action-bar-title, .page-title").first().text()).replace(/\s+/g, " ").trim() ||
+      undefined,
     descriptionHtml: descParts.slice(0, 3).join("<hr/>"),
     attachments: attachments.slice(0, 20),
     submittedFiles: submittedFiles.slice(0, 20),

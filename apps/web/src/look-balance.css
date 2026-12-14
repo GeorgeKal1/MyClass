@@ -13,15 +13,16 @@ html.look-balance {
   --radius-3xl: 1.5rem;
 }
 
-/* Light: white cards on a soft grey page, black as the one strong colour */
+/* Light: near-white cards on a soft lavender-grey page; text in a violet-black, secondary text in a
+   lavender grey (still above 5:1 on every surface) */
 html.look-balance {
-  --bg: #f2f2f3;
-  --surface: #ffffff;
-  --surface-2: #f4f4f5;
-  --surface-3: #e9e9ec;
-  --border: rgb(0 0 0 / 0.07);
-  --text: #0b0b0c;
-  --muted: #5f5f67;
+  --bg: #f3f2f8;
+  --surface: #fefdff;
+  --surface-2: #f4f2fa;
+  --surface-3: #ebe8f5;
+  --border: rgb(60 45 120 / 0.09);
+  --text: #1a1730;
+  --muted: #615c78;
   /* Near-black with a hint of violet; the classic lavender stays as a light tint */
   --accent: #2e2747;
   --accent-hover: #4b3f86;
@@ -31,9 +32,9 @@ html.look-balance {
   /* Hover on a quiet button: the surface takes a faint lavender, its line a stronger one */
   --lav-hover: color-mix(in srgb, #7765cb 9%, #ffffff);
   --lav-line: rgb(119 101 203 / 0.35);
-  --border-strong: rgb(0 0 0 / 0.2);
-  --pill: #ffffff;
-  --skeleton: #ececee;
+  --border-strong: rgb(60 45 120 / 0.24);
+  --pill: #fefdff;
+  --skeleton: #ebe8f5;
   --course-s: 22%;
   --course-l: 42%;
   --on-accent: #ffffff;
@@ -47,10 +48,10 @@ html.look-balance {
   --danger-line: rgb(176 80 78 / 0.18);
   --chart-line: #6b5cb8;
   --chart-bar: #dcd7f0;
-  --chart-grid: rgb(0 0 0 / 0.06);
-  --chart-grid-strong: rgb(0 0 0 / 0.16);
+  --chart-grid: rgb(60 45 120 / 0.07);
+  --chart-grid-strong: rgb(60 45 120 / 0.18);
   --ink-accent: #7765cb;
-  --scroll-thumb: #d4d4d8;
+  --scroll-thumb: #d6d2e6;
 }
 
 /* Dark: Balance's black page, graphite surfaces, faint white lines, white primary, soft green and red */
@@ -189,4 +190,34 @@ html.look-balance .chart-tooltip {
 }
 html.look-balance ::-webkit-scrollbar-thumb {
   background: var(--scroll-thumb);
+}
+
+/* Soft lavender at rest. Outlined buttons and chips: a lavender line and the faintest lavender fill */
+html.look-balance :is(button, a)[class~="border"][class*="border-[var(--border"]:not(:hover, :disabled) {
+  border-color: color-mix(in srgb, var(--lav) 24%, transparent);
+  background-color: color-mix(in srgb, var(--lav) 4%, var(--surface));
+}
+
+/* Segmented controls: the chosen option's pill takes a lavender tint */
+html.look-balance [role="radiogroup"].rounded-xl > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--lav) 16%, var(--pill));
+  color: var(--accent-text);
+}
+
+/* Icons lean lavender. Icons that carry a meaning (warning, error, done, starred) keep their colour,
+   and so do icons on a solid primary button */
+html.look-balance
+  svg.lucide:not(
+    [class*="var(--warn)"],
+    [class*="var(--danger)"],
+    [class*="var(--ok)"],
+    [class*="var(--star)"],
+    [class*="var(--on-accent)"],
+    [class*="bg-[var(--accent)]"] svg,
+    [class*="text-[var(--warn)]"] svg,
+    [class*="text-[var(--danger)]"] svg,
+    [class*="text-[var(--ok)]"] svg,
+    [class*="text-[var(--star)]"] svg
+  ) {
+  stroke: color-mix(in oklab, currentColor 68%, var(--lav));
 }

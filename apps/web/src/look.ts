@@ -23,7 +23,7 @@ let current: Look = read();
 
 /** The browser bar colour for the page background of the current look and theme. */
 export function themeColor(isDark: boolean): string {
-  if (current === "balance") return isDark ? "#000000" : "#f2f2f3";
+  if (current === "balance") return isDark ? "#000000" : "#f3f2f8";
   return isDark ? "#111216" : "#f6f6f8";
 }
 

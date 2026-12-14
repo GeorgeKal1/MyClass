@@ -97,7 +97,7 @@ AUTH and NTUA refused connections from outside when last checked and are not off
 ### 9. Languages, themes and accessibility
 - **Bilingual**: Instant switch between **Greek (`ΕΛ`)** and **English (`EN`)**.
 - **Light and dark themes**: Follows the device, or pick one in Settings.
-- **Two styles**: *Balance* (the default) has black and grey surfaces, pill-shaped buttons, rounder cards and soft lavender touches on buttons, hovers and charts. *Classic* is the original lavender look. Switch in Settings › Appearance › Style; the choice is kept on each device.
+- **Two styles**: *Balance* (the default) has black and grey surfaces, pill-shaped buttons, rounder cards and soft lavender touches on buttons, icons, hovers and charts (and, in the light theme, in the page, lines and text). *Classic* is the original lavender look. Switch in Settings › Appearance › Style; the choice is kept on each device.
 - **Motion**: Course icons drift behind the sign-in screen and empty lists, nav icons make a small move when their tab opens, and the Inbox bell rings when something new arrives.
 - **Accessibility**: Four text sizes and a Reduce motion switch (off by default) that stops every animation.
 
