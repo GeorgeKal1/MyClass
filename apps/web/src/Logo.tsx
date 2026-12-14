@@ -9,7 +9,7 @@ export const LOGO_SPARK_PATH =
 export function Logo({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] shrink-0 ${className}`}
+      className={`app-logo inline-flex items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] shrink-0 ${className}`}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >

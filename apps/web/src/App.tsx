@@ -100,6 +100,7 @@ import {
 } from "./university";
 import { InstallAppPrompt, IosInstallSheet, isInstalledApp, promptInstall, useCanInstall } from "./install";
 import { isIos } from "./ios";
+import { setLook, themeColor, useLook } from "./look";
 
 type Tab = "home" | "courses" | "inbox" | "assistant" | "notes" | "stats" | "settings";
 const TAB_ORDER: Tab[] = ["home", "courses", "inbox", "assistant", "notes", "stats", "settings"];
@@ -313,7 +314,7 @@ export function App() {
     const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     const isDark = theme === "dark" || (theme === "system" && prefersDark);
     // Browser chrome (status bar, installed app's title bar) follows the page background
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#111216" : "#f6f6f8");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor(isDark));
     if (root.classList.contains("dark") === isDark) return;
     animatedSwap("theme", () => root.classList.toggle("dark", isDark));
   }, [theme]);
@@ -1050,7 +1051,7 @@ function Workspace({
       <aside
         className={`hidden md:flex ${
           navCollapsed ? "md:w-[calc(4.5rem+env(safe-area-inset-left))] items-center" : "md:w-[calc(15rem+env(safe-area-inset-left))]"
-        } md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-3 py-4 select-none z-30 [@media(max-height:520px)]:overflow-y-auto`}
+        } app-sidebar md:flex-col md:fixed md:inset-y-0 border-r border-[var(--border)] bg-[var(--surface)] pl-[calc(0.75rem+env(safe-area-inset-left))] pr-3 py-4 select-none z-30 [@media(max-height:520px)]:overflow-y-auto`}
       >
         {navCollapsed ? (
           <>
@@ -1475,7 +1476,7 @@ function Workspace({
       {/* Mobile Bottom Navigation Bar (Accessible touch targets + swipe sync) */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur-md flex items-center justify-around px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] select-none"
+        className="app-tabbar md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur-md flex items-center justify-around px-1 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] select-none"
       >
         <MobileTab
           icon={<HomeIcon className="w-5 h-5" />}
@@ -2237,7 +2238,7 @@ function HomeView({
     <div className="space-y-6">
       {/* Today: the next deadline, what needs action, new messages */}
       <section aria-label={el ? "Σήμερα" : "Today"} className="grid grid-cols-2 md:grid-cols-3 gap-3">
-        <div className="col-span-2 md:col-span-1 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/25 p-4 min-h-[7.5rem] flex flex-col">
+        <div className="look-hero col-span-2 md:col-span-1 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/25 p-4 min-h-[7.5rem] flex flex-col">
           <div className="text-xs font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5" aria-hidden />
             {el ? "Επόμενη προθεσμία" : "Next deadline"}
@@ -2293,7 +2294,7 @@ function HomeView({
             setAnnFilter("action");
             scrollTo(annRef);
           }}
-          className="text-left rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] p-4 min-h-[7.5rem] flex flex-col cursor-pointer"
+          className={`${actionCount ? "look-neg " : ""}text-left rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] p-4 min-h-[7.5rem] flex flex-col cursor-pointer`}
         >
           <span className="text-xs font-semibold text-[var(--muted)] flex items-center gap-1.5">
             <CircleAlert className="w-3.5 h-3.5 text-[var(--warn)]" aria-hidden />
@@ -4838,6 +4839,7 @@ function SettingsView({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [iosSteps, setIosSteps] = useState(false);
+  const look = useLook();
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -4931,6 +4933,25 @@ function SettingsView({
               { value: "light", label: tr("themeLight"), icon: <Sun className="w-3.5 h-3.5" /> },
               { value: "dark", label: tr("themeDark"), icon: <Moon className="w-3.5 h-3.5" /> },
               { value: "system", label: tr("themeSystem"), icon: <Monitor className="w-3.5 h-3.5" /> },
+            ]}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={lang === "el" ? "Στυλ" : "Style"}
+          hint={
+            lang === "el"
+              ? "Balance: μαύρες και γκρι επιφάνειες, στρογγυλά κουμπιά. Κλασικό: η αρχική εμφάνιση. Ισχύει σε αυτή τη συσκευή."
+              : "Balance: black and grey surfaces, round buttons. Classic: the original look. Applies on this device."
+          }
+          stack
+        >
+          <Segmented
+            stretch="mobile"
+            value={look}
+            onChange={setLook}
+            options={[
+              { value: "balance", label: "Balance" },
+              { value: "classic", label: lang === "el" ? "Κλασικό" : "Classic" },
             ]}
           />
         </SettingsRow>
